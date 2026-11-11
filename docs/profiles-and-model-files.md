@@ -110,8 +110,8 @@ way straight from `Qwen/Qwen3-4B` and `Qwen/Qwen3-8B`.
 Most families also need a tokenizer, chat template and configs from their
 Hugging Face repo. Krea 2's, MOSS-Image's and Qwen-Image 2.1's ship with the
 app (`dainamo/assets/`, about 45 MB), so those families run without a network
-from the first job. MiniMax H3's are downloaded the first time a job or the
-Sandbox uses it, then read from the Hugging Face cache, so later jobs run
+from the first job. MiniMax H3's (which MiniMax H3 Image shares) are downloaded the
+first time a job or the Sandbox uses it, then read from the Hugging Face cache, so later jobs run
 offline: its license doesn't allow bundling them. The same goes for DINOv2
 (concept bleed), Whisper, and a training adapter given as `owner/repo/file`.
 LTX 2.5 and YuE2 need none.

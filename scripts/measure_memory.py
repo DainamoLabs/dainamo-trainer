@@ -63,6 +63,11 @@ def dummy(family: str, w: int, h: int, frames: int, model=None):
                    "audio": torch.randn(P.audio_latent_num_frames(frames) * 2, 32)}
         # worst case: every step trains with the first frame as a keyframe, and with audio
         return payload, {"text": cond, "i2v": cond}, {"i2v_probability": 1.0, "train_audio": True}
+    if family == "minimax_h3_image":
+        from dainamo.engine.families.minimax_h3 import packing as P
+
+        cond = {"embeds": torch.randn(TEXT, 5120, dtype=bf), "tags": torch.full((TEXT,), P.TEXT_TAG)}
+        return {"video": torch.randn(24, 1, h // 16, w // 16), "frames": 1}, {"text": cond}, {}
     if family == "ltx2_5":
         from dainamo.engine.families.ltx2 import model as M
 

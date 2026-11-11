@@ -139,7 +139,7 @@ Folded, it still shows how the last check went:
 - missing or empty captions, and two files sharing one caption (`a.png` and
   `a.jpg`);
 - captions longer than the model reads (Krea 2 and MiniMax H3: 512 tokens; LTX
-  2.5: 1024);
+  2.5: 1024; MiniMax H3 Image: 4096);
 - clips shorter or longer than the clip length (a longer one trains only its
   start);
 - notes: captions without the trigger word, caption files with no image, and

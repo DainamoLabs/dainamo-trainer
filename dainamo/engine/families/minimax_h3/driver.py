@@ -44,7 +44,7 @@ from . import packing as P
 from .audio_vae import MiniMaxH3AudioVAE
 from .text_encoder import TEXT_ENCODER_LAYER, AudioRef, encode_minimax_h3_prompt, trim_caption_tokens
 from .transformer import MiniMaxH3Transformer
-from .vae import MiniMaxH3VideoVAE, RotaryEmbedding3d, IMAGENET_MEAN, IMAGENET_STD
+from .vae import MiniMaxH3VideoVAE, RotaryEmbedding3d, IMAGENET_MEAN, IMAGENET_STD, LATENTS_MEAN, LATENTS_STD
 
 # where the model manager downloads the files from, at the commit they were checked against
 HF_REPO, HF_REV = "Comfy-Org/MiniMax-H3", "e5eb578a89295337b8ff433a035929ce0279e0b6"
@@ -129,6 +129,7 @@ class MinimaxH3Driver(FamilyDriver):
     )
     bucket_divisibility = 32  # 16x VAE, 2x2 patch
     caption_tokens = MAX_TEXT_TOKENS
+    picture_label = "<Picture {}>: "  # in front of each conditioning image's vision block in the prompt
     snap_frames = staticmethod(P.align_num_frames_down)
     latent_frames = staticmethod(P.video_latent_num_frames)
     references_counted = 1  # sequence_tokens has a latent frame for the keyframe or a reference
@@ -136,7 +137,9 @@ class MinimaxH3Driver(FamilyDriver):
     lora_targets = ["blocks.*.attn.qkv_proj", "blocks.*.attn.out_proj", "blocks.*.mlp.fc1", "blocks.*.mlp.fc2"]
     memory = MemoryProfile(saved=10_800, full=447_000, work=585_000, infer=339_000,
                            vae_encode=(3.6e9, 33), vae_decode=(0.33e9, 31),
-                           text_work=2.0)  # the NVFP4 text encoder's weights are expanded per matmul
+                           # the NVFP4 text encoder's weights are expanded per matmul, and loading it peaks
+                           # 3.1 GB over them (19.6 GiB reserved against 16.4 GiB of weights, measured)
+                           text_work=3.0)
     text_encoder_fp32 = ("visual.",)
     lora_metadata = {"modelspec.architecture": "minimax-h3/lora", "dainamo.family": "minimax_h3"}
     signature_keys = {
@@ -145,6 +148,7 @@ class MinimaxH3Driver(FamilyDriver):
         "vae": ["decoder.x_embedder.weight", "encoder.conv_in.weight"],
         "audio_vae": ["dec_in_proj.weight", "pre_block.attn.qkv.weight"],
     }
+    signature_shapes = {"vae": {"decoder.x_embedder.weight": (2048,)}}  # not MiniMax H3 Image's (1024)
     downloads = [
         Download("diffusion_model", HF_REPO, "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors",
                  20_970_379_616, "fl2va · pruned · int8 convrot", HF_REV, recommended=True, variant="fl2va",
@@ -237,7 +241,7 @@ class MinimaxH3Driver(FamilyDriver):
     def encode_condition(self, prompt: str, images: list | None):
         embeds, tags = encode_minimax_h3_prompt(self.text_encoder, self.tokenizer, self.processor, prompt.strip(),
                                                 keyframes=images or None, device=self.device, dtype=self.dtype,
-                                                max_length=MAX_TEXT_TOKENS)
+                                                max_length=self.caption_tokens, picture_label=self.picture_label)
         return {"embeds": embeds.to("cpu", torch.bfloat16), "tags": tags.cpu()}
 
     def encode_prompt(self, prompt: str):
@@ -317,8 +321,8 @@ class MinimaxH3Driver(FamilyDriver):
             vae = MiniMaxH3VideoVAE()
         materialize(vae, loaded, torch.float32, keep_fp8=True, device=self.device)
         # non-persistent buffers built on meta: re-derive them
-        vae.latents_mean = stats.get("latents_mean", torch.zeros(24)).to(self.device)
-        vae.latents_std = stats.get("latents_std", torch.ones(24)).to(self.device)
+        vae.latents_mean = stats.get("latents_mean", torch.tensor(LATENTS_MEAN)).to(self.device)
+        vae.latents_std = stats.get("latents_std", torch.tensor(LATENTS_STD)).to(self.device)
         vae.pixel_mean = torch.tensor(IMAGENET_MEAN, device=self.device).view(1, 3, 1, 1, 1)
         vae.pixel_std = torch.tensor(IMAGENET_STD, device=self.device).view(1, 3, 1, 1, 1)
         dec = vae.decoder
@@ -401,15 +405,16 @@ class MinimaxH3Driver(FamilyDriver):
     def _text_batch(self, conds: list[dict]):
         embeds, tags = [], []
         for c in conds:
-            e, t = trim_caption_tokens(c["embeds"], c["tags"], MAX_TEXT_TOKENS)
+            e, t = trim_caption_tokens(c["embeds"], c["tags"], self.caption_tokens)
             embeds.append(e)
             tags.append(t)
         return embeds, tags
 
     def _forward(self, model, video_rows, audio_rows, embeds, tags, latent_shape, a_lat, row_t_fn,
-                 anchors=(), ref_blocks=()):
+                 anchors=(), ref_blocks=(), pdd_weights=None):
         """Pack, run the DiT, and return the velocity rows of the target video and audio. ``audio_rows`` starts
-        with any reference audio rows (``(0, 0, 0, a)`` and soundtrack blocks), which ride clean (t = 1)."""
+        with any reference audio rows (``(0, 0, 0, a)`` and soundtrack blocks), which ride clean (t = 1).
+        ``pdd_weights``: a PDD checkpoint's (video, audio) head weights for this step (MiniMax H3 Image)."""
         t_lat, h_lat, w_lat = latent_shape
         layouts = [P.build_packed_sequence(text_token_tags=t.to(torch.long), num_latent_frames=t_lat,
                                            latent_height=h_lat, latent_width=w_lat, num_audio_latents=a_lat,
@@ -430,7 +435,7 @@ class MinimaxH3Driver(FamilyDriver):
             hidden_states=video_rows.to(self.dtype), audio_hidden_states=audio_rows.to(self.dtype),
             encoder_hidden_states=text_batch, row_timesteps=row_t, token_tags=token_tags.to(d),
             position_ids=position_ids.to(d), video_indices=video_idx.to(d), audio_indices=audio_idx.to(d),
-            text_indices=text_idx.to(d))
+            text_indices=text_idx.to(d), **({"pdd_weights": pdd_weights} if pdd_weights is not None else {}))
         return video_pred[:, num_cond:], audio_pred[:, num_cond_audio:]
 
     def training_loss(self, model, payloads, conds, settings, rng=None, sigma=None, generator=None,

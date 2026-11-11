@@ -7,6 +7,13 @@ The MiniMax H3 support in dainamo/engine/families/minimax_h3/ implements the Min
 header. A copy of the MiniMax H3 Community License Agreement is in
 dainamo/engine/families/minimax_h3/MINIMAX_H3_LICENSE.txt. Model weights are not included.
 
+MiniMax-H3-Image is licensed under the MiniMax-H3-Image Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.
+
+The MiniMax H3 Image support in dainamo/engine/families/minimax_h3_image/ runs on the MiniMax H3 code above,
+modified for MiniMax-H3-Image (ported from ai-toolkit, MIT); each modified file says so in its header. A copy of
+the MiniMax-H3-Image Community License Agreement is in
+dainamo/engine/families/minimax_h3_image/MINIMAX_H3_IMAGE_LICENSE.txt. Model weights are not included.
+
 Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT, Copyright (c) 2026 Hangzhou Tongyi Laboratory Technology Co., Ltd. All Rights Reserved.
 
 The Qwen-Image 2.1 support in dainamo/engine/families/qwen_image_2/ ports the release's diffusers code

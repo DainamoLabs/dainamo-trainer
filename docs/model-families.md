@@ -8,6 +8,7 @@
 | FLUX.2 Klein | FLUX.2 Klein 4B or 9B (Base to train; distilled works too), Qwen3-4B for the 4B or Qwen3-8B for the 9B, FLUX.2 VAE | The text encoder can be a ComfyUI single file or a Hugging Face folder (sharded). The profile's variant sets the sampling defaults: Base 28 steps at CFG 4, distilled 4 steps without CFG. Images with a source image train as edits, as for Qwen-Image 2.1; the Sandbox's Edit workflow takes reference images. The 9B weights are non-commercial. |
 | FLUX 3 Image Klein | FLUX 3 Image Klein Base (bf16, int8_convrot or nvfp4), Qwen3-VL-4B, FLUX.2 VAE | Images with a source image (from a [source dataset](datasets.md#edit-datasets-sources-and-results), or `_refs`) train as edits; images without train text-to-image. Sample cards and the Sandbox's Edit workflow take up to 10 reference images. Samples at CFG 4; the distilled (flow-map) file isn't supported. Caption with the [FLUX 3 style](captions.md#the-flux-3-style), which writes captions the way the prompt upsampler the model was trained with does (Model files can download the upsampler itself, for captions). The weights are gated: accept the FLUX Kommunity License on Hugging Face before Download. |
 | Ideogram 4 | the Ideogram 4 DiT and its unconditional model (fp8 scaled, int8 convrot or nvfp4), Qwen3-VL-8B, FLUX.2 VAE | Trained on JSON captions: caption with the [Ideogram 4 style](captions.md#the-ideogram-4-style), and lay out sample prompts with the [layout editor](captions.md#layouts). Only the DiT trains; the unconditional model is what samples guide against (CFG 7, then 3 for the last steps, as the reference's presets), and only samples load it, every block streamed from about 9 GB of system RAM. A profile picks the quality (48 steps), default (20) or turbo (12) preset. Non-commercial. |
+| MiniMax H3 Image | the MiniMax H3 Image DiT (int8 convrot or bf16), MiniMax H3's Qwen3-VL-32B (NVFP4), MiniMax H3 Image VAE, its training adapter | Text-to-image and editing in one checkpoint. Images with a source image (from a [source dataset](datasets.md#edit-datasets-sources-and-results), or `_refs`) train as edits, the caption naming them `<Picture 1>`, `<Picture 2>`, ...; images without train text-to-image. Distilled to 6 steps without CFG: trains with Ostris's training adapter (on only during training), each step on one of the 6 sampling noise levels through its own output head, so there's no timestep sampling to choose, and a narrowed noise range picks which of the 6 train. Works at 4 to 20 MP: a smaller sample is generated at 4 MP and resized down, as the release does. Prompts and captions are read as written, up to 4096 tokens: it was trained on detailed English descriptions of the whole image. |
 | LTX 2.5 (video + audio) | the 22B DiT (dev or distilled), Gemma 4 12B with LTX's projection, video VAE (diffusion decoder or conv), audio VAE | Trains clips and images; clips with sound train audio too. Sample cards can set a frame count and a first frame. Samples are MP4 with 48 kHz audio. |
 | MiniMax H3 (video + audio) | the fl2va or ref2va DiT, Qwen3-VL-32B (NVFP4), video VAE, audio VAE | Trains clips and images; clips with sound train audio too. ref2va trains with references from a reference dataset (or `_refs`). Sample cards can set a frame count and a first frame or references. Samples without CFG (it's guidance-distilled), as MP4 with AAC audio. Makes [RefMods](refmods.md). |
 | YuE2 (music) | the YuE2-3B single file (int8_convrot) | Trains the acoustic model on songs; LoRAs default to strength 2. See [Music](music.md). |
@@ -40,6 +41,12 @@ Training at LoRA rank 32 with gradient checkpointing:
   offloaded, peaking at about 20 GB. Offloaded blocks take about 0.4 GB of
   system RAM each (about 8 GB at the default 40%), so two MiniMax jobs in
   parallel need twice that. The model files total about 40 GB.
+- **MiniMax H3 Image** (int8_convrot, 40% offloaded, rank 16, with the
+  training adapter): about 5 s/step at 1024 px, 14 s/step at 2048 px, and
+  10 s/step on 1024 px edits with one source, peaking at about 21 GB while
+  captions encode (up to 23 GB for a Sandbox edit with ten references). A
+  6-step sample takes about 25 s at 2048 px, 38 s for an edit with one
+  reference; smaller samples are generated at 4 MP and take as long.
 - **LTX 2.5** (int8_convrot, 60% offloaded): about 4.5 s/step on 25-frame clips
   at 384 px (rank 16), with about 11 GB of blocks in system RAM. Caption
   encoding needs about 19 GB of VRAM unless Low VRAM is on.
@@ -83,6 +90,14 @@ weights. Whether you may run a model is between you and its license.
 - **MiniMax H3**: the MiniMax H3 Community License (see `NOTICE`). Its grant
   excludes the EU, the UK, South Korea and the US, and it bans using MiniMax H3
   or its outputs to improve other models.
+- **MiniMax H3 Image**: its own agreement, the MiniMax-H3-Image Community
+  License (in `dainamo/engine/families/minimax_h3_image/`), with the same
+  territories and ban as MiniMax H3's. It's stricter on business: MiniMax's
+  written authorization is needed once you and your affiliates make over
+  US$1M a year (MiniMax H3's is US$20M), or to offer it as a hosted service to
+  anyone. A LoRA is a Model Derivative: share it with the agreement and its
+  NOTICE line. Dainamo writes that notice into every MiniMax H3 Image LoRA's
+  metadata (`modelspec.license` and `license_notice`); ComfyUI ignores both.
 - **FLUX.2 Klein**: the 4B models (Base and distilled) are Apache 2.0. The 9B
   models are under the FLUX Non-Commercial License: non-commercial and
   non-production use only, and a shared LoRA is a derivative under it.

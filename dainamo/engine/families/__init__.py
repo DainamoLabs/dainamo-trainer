@@ -19,6 +19,7 @@ _DRIVERS = [
     (".flux3_klein.driver", "Flux3KleinDriver"),
     (".moss_image.driver", "MossImageDriver"),
     (".minimax_h3.driver", "MinimaxH3Driver"),
+    (".minimax_h3_image.driver", "MinimaxH3ImageDriver"),
     (".qwen_image_2.driver", "QwenImage2Driver"),
     (".ideogram4.driver", "Ideogram4Driver"),
     (".ltx2.driver", "LTX25Driver"),

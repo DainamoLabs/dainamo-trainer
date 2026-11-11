@@ -465,7 +465,7 @@ def test_audio_references_are_labelled_in_the_prompt():
 
     def model(input_ids, **kw):
         seen["ids"] = input_ids[0].tolist()
-        return type("Out", (), {"hidden_states": [torch.zeros(1, input_ids.shape[1], 8)] * 51})()
+        return type("Out", (), {"last_hidden_state": torch.zeros(1, input_ids.shape[1], 8)})()
 
     cfg = type("Cfg", (), {"text_config": type("TC", (), {"num_hidden_layers": 50})()})()
     te = type("TE", (), {"config": cfg, "device": CPU, "dtype": torch.float32, "model": staticmethod(model)})()

@@ -1,8 +1,11 @@
 # Ported from ai-toolkit (Ostris, LLC — MIT License),
 # extensions_built_in/diffusion_models/minimax_h3/src/packing.py. Changes for Dainamo: ``build_packed_sequence``
-# also takes standalone audio references (``(0, 0, 0, a)`` blocks), laid out as the released ref2va pipeline does.
+# also takes standalone audio references (``(0, 0, 0, a)`` blocks), laid out as the released ref2va pipeline does;
+# MiniMax-H3-Image's generation canvas (``generation_canvas``), as SGLang's MiniMax-H3-Image pipeline (Apache 2.0)
+# sizes it.
 # MiniMax-H3 itself (weights and the architecture this code implements) is distributed by MiniMax under the
-# MiniMax H3 Community License; see THIRD_PARTY_NOTICES.md and NOTICE.
+# MiniMax H3 Community License, and MiniMax-H3-Image under the MiniMax-H3-Image Community License; see
+# THIRD_PARTY_NOTICES.md and NOTICE.
 """Packed-sequence geometry for MiniMax-H3.
 
 One transformer forward runs over a single packed 1-D sequence:
@@ -140,6 +143,32 @@ def reference_video_pixel_size(
     height = max(m, round(ref_height * scale / m) * m)
     width = max(m, round(ref_width * scale / m) * m)
     return height, width
+
+
+def bound_short_edge_size(
+    ref_width: int, ref_height: int, min_short_edge: int, max_short_edge: int
+) -> Tuple[int, int]:
+    """Reference sizing by short edge (MiniMax-H3-Image): an aspect-preserving
+    scale that puts the short edge inside [min_short_edge, max_short_edge];
+    both axes snap to the canvas multiple. Returns (height, width)."""
+    short = min(ref_width, ref_height)
+    scale = min(max(short, min_short_edge), max_short_edge) / short
+    m = CANVAS_MULTIPLE
+    height = max(m, round(ref_height * scale / m) * m)
+    width = max(m, round(ref_width * scale / m) * m)
+    return height, width
+
+
+def generation_canvas(width: int, height: int, min_area: int) -> Tuple[int, int]:
+    """MiniMax-H3-Image's canvas for a ``width`` x ``height`` image: a request
+    under ``min_area`` pixels is generated on a larger canvas of its aspect
+    (both sides scaled by sqrt(min_area / area)), every size snapped to the
+    nearest multiple of 32 (Python's round, ties to even). The image is
+    resized back to the request after decoding. Returns (width, height)."""
+    scale = max(1.0, math.sqrt(min_area / (width * height)))
+    m = CANVAS_MULTIPLE
+    return (max(m, int(round(width * scale / m)) * m),
+            max(m, int(round(height * scale / m)) * m))
 
 
 def prepare_reference_image(
@@ -594,3 +623,58 @@ def build_sigma_schedule(
         base = torch.linspace(1.0, 0.0, num_inference_steps + 1, dtype=torch.float32)
     sigmas = shift_sigma(base, shift)
     return torch.unique_consecutive(sigmas)
+
+
+# ---------------------------------------------------------------------------
+# PDD heads on an explicit sigma grid (MiniMax-H3-Image)
+# ---------------------------------------------------------------------------
+
+
+def pdd_grid_span(grid, sigma_v: float, sigma_v_next=None) -> Tuple[int, int]:
+    """Head interval [start, stop) for PDD heads distilled on an explicit
+    decreasing sigma grid (n + 1 points). A sampling step spans the grid
+    points nearest sigma -> sigma_next (ComfyUI's rule); a single training
+    sigma uses the one interval containing it."""
+    n = len(grid) - 1
+    if sigma_v_next is None:
+        start = 0
+        for k in range(n):
+            # tolerance: a float32 sigma sitting on a grid point owns that head
+            if grid[k] >= sigma_v - 1e-5:
+                start = k
+        return start, start + 1
+    start, stop = (
+        min(range(n + 1), key=lambda k: abs(grid[k] - float(s)))
+        for s in (sigma_v, sigma_v_next)
+    )
+    start = min(start, n - 1)
+    return start, max(stop, start + 1)
+
+
+def build_pdd_grid_weights(sigma_v, grid, sigma_v_next=None) -> torch.Tensor:
+    """(B, n) head weights on an explicit sigma grid: head 0 (the full head)
+    at 1, the offset heads a step spans at their share of its sigma drop."""
+    n = len(grid) - 1
+    rows = []
+    for i in range(len(sigma_v)):
+        nxt = None if sigma_v_next is None else float(sigma_v_next[i])
+        start, stop = pdd_grid_span(grid, float(sigma_v[i]), nxt)
+        dt = [grid[k] - grid[k + 1] for k in range(start, stop)]
+        w = torch.zeros(n, dtype=torch.float64)
+        w[0] = 1.0
+        first = max(start, 1)
+        w[first:stop] = torch.tensor(dt[first - start :], dtype=torch.float64) / sum(dt)
+        rows.append(w)
+    return torch.stack(rows).float()
+
+
+def resample_sigma_grid(grid, num_inference_steps: int) -> torch.Tensor:
+    """A decreasing sigma grid read at ``num_inference_steps`` evenly spaced
+    positions (linear in the grid index, like ComfyUI's
+    MiniMaxH3ImageModelSampling); the grid's own step count returns it as is."""
+    grid = torch.tensor(grid, dtype=torch.float64)
+    n = grid.shape[0] - 1
+    pos = torch.linspace(0.0, float(n), num_inference_steps + 1, dtype=torch.float64)
+    lo = pos.floor().long().clamp(max=n - 1)
+    sigmas = torch.lerp(grid[lo], grid[lo + 1], pos - lo)
+    return sigmas.float()

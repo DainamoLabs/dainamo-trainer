@@ -250,7 +250,8 @@ def test_conditioning_pixels_reach_the_vision_tower_in_fp32():
 
     def model(input_ids, pixel_values=None, **kw):
         seen["pixels"] = pixel_values
-        return type("Out", (), {"hidden_states": [torch.zeros(1, input_ids.shape[1], 8)] * 51})()
+        assert not kw["output_hidden_states"]  # a 50-layer stack's last state is hidden_states[50]; the rest stay out
+        return type("Out", (), {"last_hidden_state": torch.zeros(1, input_ids.shape[1], 8)})()
 
     cfg = type("Cfg", (), {"text_config": type("TC", (), {"num_hidden_layers": 50})()})()
     te = type("TE", (), {"config": cfg, "device": CPU, "dtype": torch.bfloat16, "model": staticmethod(model)})()

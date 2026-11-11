@@ -1,6 +1,8 @@
 # Ported from ai-toolkit (Ostris, LLC — MIT License),
 # extensions_built_in/diffusion_models/minimax_h3/src/text_encoder.py. Changes for Dainamo: ``AudioRef``, a
-# standalone audio reference's ``"<Audio j>: "`` label (as the released ref2va pipeline presents one).
+# standalone audio reference's ``"<Audio j>: "`` label (as the released ref2va pipeline presents one), and the
+# picture label as a parameter (MiniMax-H3-Image's references are ``"Picture i: "``), and a 50-layer stack's last
+# hidden state read in place of all 51.
 # MiniMax-H3 itself (weights and the architecture this code implements) is distributed by MiniMax under the
 # MiniMax H3 Community License; see THIRD_PARTY_NOTICES.md and NOTICE.
 """Qwen3-VL conditioning for MiniMax-H3.
@@ -137,6 +139,7 @@ def encode_minimax_h3_prompt(
     max_length: Optional[
         int
     ] = None,  # cap on PROMPT tokens (vision blocks are never cut)
+    picture_label: str = "<Picture {}>: ",
 ):
     """Encode ONE prompt (with optional keyframes) into MiniMax-H3 conditioning.
 
@@ -145,6 +148,10 @@ def encode_minimax_h3_prompt(
     also works ONLY if the final ``model.norm`` has been replaced with an
     Identity (transformers applies the final norm to the last entry of
     ``hidden_states``); the loader in minimax_h3.py does exactly that.
+
+    ``picture_label`` is the text in front of each image's vision block
+    (MiniMax-H3-Image labels its references without the angle brackets, though
+    its prompts still name them ``<Picture i>``).
     """
     num_layers = text_encoder.config.text_config.num_hidden_layers
     if num_layers < TEXT_ENCODER_LAYER:
@@ -152,6 +159,7 @@ def encode_minimax_h3_prompt(
             f"MiniMax-H3 needs at least {TEXT_ENCODER_LAYER} Qwen3-VL decoder "
             f"layers to read hidden_states[{TEXT_ENCODER_LAYER}], got {num_layers}"
         )
+    cut = num_layers == TEXT_ENCODER_LAYER
     if device is None:
         device = text_encoder.device
 
@@ -228,7 +236,7 @@ def encode_minimax_h3_prompt(
             else:
                 num_image_tokens = int(image_grid_thw[pic_idx].prod()) // merge
                 label_ids = tokenizer(
-                    f"<Picture {pic_idx + 1}>: ", add_special_tokens=False
+                    picture_label.format(pic_idx + 1), add_special_tokens=False
                 )["input_ids"]
                 vision_ids = (
                     [vision_start] + [image_pad] * num_image_tokens + [vision_end]
@@ -273,10 +281,14 @@ def encode_minimax_h3_prompt(
         else pixel_values_videos.to(device),
         video_grid_thw=None if video_grid_thw is None else video_grid_thw.to(device),
         use_cache=False,
-        output_hidden_states=True,
+        # a stack cut to 50 layers (final norm an Identity) returns hidden_states[50] as its last hidden state, so
+        # it doesn't keep the other 50: they're 2.4 GB at 4,600 tokens (three references)
+        output_hidden_states=not cut,
     )
-    layer = min(TEXT_ENCODER_LAYER, len(outputs.hidden_states) - 1)
-    embeds = outputs.hidden_states[layer][0]
+    if cut:
+        embeds = outputs.last_hidden_state[0]
+    else:
+        embeds = outputs.hidden_states[TEXT_ENCODER_LAYER][0]
     if dtype is not None:
         embeds = embeds.to(dtype)
     return embeds, torch.tensor(token_tags, dtype=torch.long)

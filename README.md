@@ -6,7 +6,7 @@ A LoRA trainer for diffusion models that runs in your browser, with its own
 training engine. It reads ComfyUI model files directly, including `fp8_scaled`,
 int8 and nvfp4 weights, and saves LoRAs that load in ComfyUI. It trains Krea 2,
 FLUX.2 Klein, FLUX 3 Image Klein, MOSS-Image, Qwen-Image 2.1, Ideogram 4,
-LTX 2.5, MiniMax H3 and YuE2.
+MiniMax H3 Image, LTX 2.5, MiniMax H3 and YuE2.
 
 ![A finished Krea 2 job: its samples at each checkpoint, step 0 being the base model, each scored for likeness to the dataset](docs/screenshots/job.png)
 

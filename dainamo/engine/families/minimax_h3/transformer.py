@@ -1,7 +1,9 @@
 # Ported from ai-toolkit (Ostris, LLC — MIT License),
-# extensions_built_in/diffusion_models/minimax_h3/src/transformer.py. Changes for Dainamo: no loader mixin, the FastH3 VSA (sparse attention) path removed, block count read from the checkpoint.
+# extensions_built_in/diffusion_models/minimax_h3/src/transformer.py. Changes for Dainamo: no loader mixin, the FastH3 VSA (sparse attention) path removed, block count, PDD heads and
+# the audio stream read from the checkpoint's shapes.
 # MiniMax-H3 itself (weights and the architecture this code implements) is distributed by MiniMax under the
-# MiniMax H3 Community License; see THIRD_PARTY_NOTICES.md and NOTICE.
+# MiniMax H3 Community License, and MiniMax-H3-Image under the MiniMax-H3-Image Community License; see
+# THIRD_PARTY_NOTICES.md and NOTICE.
 """MiniMax-H3 diffusion transformer (33B), weight-compatible with the original
 ``MiniMaxAI/MiniMax-H3`` checkpoint keys (``video_patch_proj``, ``blocks.N.*``,
 ``final_layer.*``, ...).
@@ -28,6 +30,12 @@ are aligned to each projection's own parameter dtype at the call site.
 
 Timesteps are consumed unscaled in [0, 1] with t = 1 - sigma (t=1 means clean),
 and both heads predict the data-ward velocity ``clean - noise``.
+
+MiniMax-H3-Image's checkpoint has no audio stream (no ``audio_patch_proj``,
+no ``final_layer.audio_out``) and is step-distilled with PDD heads:
+``final_layer.video_out`` stacks ``pdd_steps`` heads, head 0 a full head and
+the rest offsets from it, which a step blends by ``pdd_weights``
+(``packing.build_pdd_grid_weights``).
 """
 
 import math
@@ -73,6 +81,12 @@ class MiniMaxH3TransformerParams:
     # and add a bias to the block AdaLN linears, which the original weights
     # lack (the final layer's AdaLN carries a bias in both variants).
     adaln_t_table_size: Optional[int] = None
+    # PDD (step-distilled) checkpoints stack pdd_steps output heads in
+    # final_layer.video_out (MiniMax-H3-Image: 6); a step blends them
+    pdd_steps: int = 1
+    # image checkpoints (MiniMax-H3-Image) drop the audio stream: no
+    # audio_patch_proj, no final_layer.audio_out, no audio rows in the pack
+    audio_enabled: bool = True
 
     @property
     def adaln_apply_silu(self) -> bool:
@@ -338,12 +352,17 @@ class MiniMaxH3Block(nn.Module):
         return x
 
 
-class MiniMaxH3FinalLayer(nn.Module):
-    """Shared shift/scale-modulated RMSNorm + the two per-modality heads.
+def _blend_pdd_heads(out: torch.Tensor, weights: torch.Tensor, n: int) -> torch.Tensor:
+    """(B, N, n * d) stacked head outputs, (B, n) weights -> (B, N, d)."""
+    b, rows, _ = out.shape
+    return torch.einsum("brkd,bk->brd", out.view(b, rows, n, -1), weights.to(out.device, out.dtype))
 
-    Both heads run over every row (matching the reference); the caller selects
-    each modality's rows from the results. Heads are float32 islands.
-    """
+
+class MiniMaxH3FinalLayer(nn.Module):
+    """Shared shift/scale-modulated RMSNorm + the per-modality heads, run over
+    each modality's rows (the others' outputs would be discarded). Heads are
+    float32 islands; a PDD checkpoint's stacked video heads are blended by the
+    step's weights."""
 
     def __init__(self, p: MiniMaxH3TransformerParams):
         super().__init__()
@@ -359,14 +378,23 @@ class MiniMaxH3FinalLayer(nn.Module):
             apply_silu=p.adaln_apply_silu,
             bias=True,
         )
-        self.video_out = nn.Linear(p.hidden_size, video_patch_dim, bias=True)
-        self.audio_out = nn.Linear(p.hidden_size, p.audio_latents_dim, bias=True)
+        self.pdd_steps = p.pdd_steps
+        self.audio_latents_dim = p.audio_latents_dim
+        self.video_out = nn.Linear(p.hidden_size, video_patch_dim * p.pdd_steps, bias=True)
+        self.audio_out = (
+            nn.Linear(p.hidden_size, p.audio_latents_dim * p.pdd_steps, bias=True)
+            if p.audio_enabled
+            else None
+        )
 
     def forward(
         self,
         x: torch.Tensor,  # (B, S, hidden)
         temb: torch.Tensor,  # (M, time_embed_dim)
         timestep_indices: torch.Tensor,  # (B, S) long into the M rows
+        video_indices: torch.Tensor,  # (Nv,) long
+        audio_indices: torch.Tensor,  # (Na,) long
+        pdd_weights: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,  # (video, audio), each (B, pdd_steps)
     ):
         shift, scale = self.adaln_proj(temb)
         dt = x.dtype
@@ -374,7 +402,17 @@ class MiniMaxH3FinalLayer(nn.Module):
             timestep_indices
         ].to(dt)
         h = h.to(self.video_out.weight.dtype)
-        return self.video_out(h), self.audio_out(h)
+        video = self.video_out(h.index_select(1, video_indices))
+        if self.pdd_steps > 1:
+            if pdd_weights is None:
+                raise ValueError("PDD heads need pdd_weights for the current step")
+            video = _blend_pdd_heads(video, pdd_weights[0], self.pdd_steps)
+        if self.audio_out is None:  # no audio stream: no audio rows
+            return video, video.new_zeros((video.shape[0], 0, self.audio_latents_dim))
+        audio = self.audio_out(h.index_select(1, audio_indices))
+        if self.pdd_steps > 1:
+            audio = _blend_pdd_heads(audio, pdd_weights[1], self.pdd_steps)
+        return video, audio
 
 
 class MiniMaxH3Transformer(nn.Module):
@@ -390,6 +428,11 @@ class MiniMaxH3Transformer(nn.Module):
         if "blocks.0.attn.to_gate_compress.weight" in shapes:
             raise NotImplementedError("FastH3 (VSA) checkpoints aren't supported; use the fl2va or ref2va files")
         params.num_layers = 1 + max(int(k.split(".")[1]) for k in shapes if k.startswith("blocks."))
+        params.audio_enabled = "audio_patch_proj.weight" in shapes
+        video_out = shapes.get("final_layer.video_out.weight")
+        if video_out is not None:
+            patch = params.latents_dim * math.prod(params.patch_size)
+            params.pdd_steps = video_out[0] // patch
         return params
 
     def __init__(self, params: Optional[MiniMaxH3TransformerParams] = None):
@@ -403,7 +446,11 @@ class MiniMaxH3Transformer(nn.Module):
             p.latents_dim * p.patch_size[0] * p.patch_size[1] * p.patch_size[2]
         )
         self.video_patch_proj = nn.Linear(video_patch_dim, p.hidden_size, bias=True)
-        self.audio_patch_proj = nn.Linear(p.audio_latents_dim, p.hidden_size, bias=True)
+        self.audio_patch_proj = (
+            nn.Linear(p.audio_latents_dim, p.hidden_size, bias=True)
+            if p.audio_enabled
+            else None
+        )
         self.condition_proj = nn.Linear(p.text_dim, p.hidden_size, bias=True)
 
         if p.adaln_t_table_size is not None:
@@ -470,7 +517,7 @@ class MiniMaxH3Transformer(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,  # (B, Nv, 96) patchified video rows (cond + target)
-        audio_hidden_states: torch.Tensor,  # (B, Na, 32) audio rows
+        audio_hidden_states: Optional[torch.Tensor],  # (B, Na, 32) audio rows; unused without an audio stream
         encoder_hidden_states: torch.Tensor,  # (B, L, 5120) text conditioning
         row_timesteps: torch.Tensor,  # (B, S) float in [0, 1], t = 1 - sigma
         token_tags: torch.Tensor,  # (B, S) long: 0 video, 1 text, 2 audio, -1 pad
@@ -478,11 +525,12 @@ class MiniMaxH3Transformer(nn.Module):
         video_indices: torch.Tensor,  # (Nv,) long positions of video rows in the pack
         audio_indices: torch.Tensor,  # (Na,) long
         text_indices: torch.Tensor,  # (L,) long
+        pdd_weights: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,  # PDD checkpoints: (video, audio) (B, n)
     ):
         """Returns (video_out (B, Nv, 96), audio_out (B, Na, 32)) — the
         data-ward velocity ``clean - noise`` for every row, in input order.
         Conditioning rows come back unmasked; discarding them is the caller's
-        job."""
+        job. Without an audio stream audio_out has no rows."""
         batch_size, seq_len = token_tags.shape
 
         rotary_emb = self.rope(position_ids)
@@ -490,9 +538,11 @@ class MiniMaxH3Transformer(nn.Module):
         video_embeds = self.video_patch_proj(
             hidden_states.to(self.video_patch_proj.weight.dtype)
         )
-        audio_embeds = self.audio_patch_proj(
-            audio_hidden_states.to(self.audio_patch_proj.weight.dtype)
-        )
+        audio_embeds = None
+        if self.audio_patch_proj is not None:
+            audio_embeds = self.audio_patch_proj(
+                audio_hidden_states.to(self.audio_patch_proj.weight.dtype)
+            )
         text_embeds = self.condition_proj(encoder_hidden_states.to(self.dtype))
 
         # pad rows never act as attention keys; as queries they see everything
@@ -510,7 +560,8 @@ class MiniMaxH3Transformer(nn.Module):
         x = text_embeds.new_zeros((batch_size, seq_len, text_embeds.shape[-1]))
         x = x.index_copy(1, text_indices, text_embeds)
         x = x.index_copy(1, video_indices, video_embeds.to(x.dtype))
-        x = x.index_copy(1, audio_indices, audio_embeds.to(x.dtype))
+        if audio_embeds is not None:
+            x = x.index_copy(1, audio_indices, audio_embeds.to(x.dtype))
 
         # one timestep embedding per distinct noise level across the batch
         unique_t, inverse = torch.unique(
@@ -533,7 +584,4 @@ class MiniMaxH3Transformer(nn.Module):
             else:
                 x = block(x, temb, adaln_indices, rotary_emb, attn_mask)
 
-        video_all, audio_all = self.final_layer(x, temb, inverse)
-        video_out = video_all.index_select(1, video_indices)
-        audio_out = audio_all.index_select(1, audio_indices)
-        return video_out, audio_out
+        return self.final_layer(x, temb, inverse, video_indices, audio_indices, pdd_weights)

@@ -182,12 +182,34 @@ ban on using MiniMax H3 or its outputs to improve other AI models, and extra ter
 services. Model weights are not included with Dainamo; you download them yourself and are
 responsible for complying with the agreement.
 
-- `packing.py`, `text_encoder.py`: verbatim from ai-toolkit.
-- `transformer.py`: the FastH3 sparse-attention (VSA) path removed; block count read from the
-  checkpoint; no loader mixin.
-- `vae.py`, `audio_vae.py`: no ai-toolkit loader mixin.
+- `packing.py`, `text_encoder.py`: from ai-toolkit; standalone audio references and the audio
+  label added, and MiniMax-H3-Image's generation canvas, sized as SGLang's MiniMax-H3-Image pipeline
+  (Apache License 2.0, https://github.com/sgl-project/sglang) sizes it.
+- `transformer.py`: the FastH3 sparse-attention (VSA) path removed; block count, PDD heads and the
+  audio stream read from the checkpoint; no loader mixin.
+- `vae.py`, `audio_vae.py`: no ai-toolkit loader mixin; MiniMax-H3-Image's decoder built in Dainamo.
 - `driver.py`: Dainamo's own; the training recipe (packed sequences, sigma schedules, keyframe and
   reference conditioning, the released Euler sampler) follows ai-toolkit's MiniMax H3 trainer.
+
+## MiniMax-H3-Image (MiniMax) — MiniMax-H3-Image Community License Agreement
+
+Upstream: https://huggingface.co/MiniMaxAI/MiniMax-H3-Image. Runs on the MiniMax H3 code above, with
+the parts MiniMax-H3-Image changes (PDD heads, no audio stream, its single-frame VAE decoder) ported
+from ai-toolkit (Ostris, LLC — MIT License), `extensions_built_in/diffusion_models/minimax_h3/`.
+
+MiniMax-H3-Image is licensed under the MiniMax-H3-Image Community License Agreement, Copyright © 2026
+MiniMax. All Rights Reserved. The full agreement is in
+`dainamo/engine/families/minimax_h3_image/MINIMAX_H3_IMAGE_LICENSE.txt`. It is a different agreement from
+MiniMax H3's: **its grant covers the same "Applicable Territory" (worldwide excluding the European Union,
+the United Kingdom, the Republic of Korea and the United States of America)**, but it needs MiniMax's
+written authorization once you and your affiliates make over US$1M a year, or to offer it as a hosted
+service to anyone (MiniMax H3's threshold is US$20M). A LoRA is a Model Derivative: shared, it must carry
+the agreement and its NOTICE line, which Dainamo writes into each MiniMax H3 Image LoRA's metadata. Model
+weights are not included with Dainamo.
+
+- `driver.py` (`dainamo/engine/families/minimax_h3_image/`): Dainamo's own; the training recipe (the six
+  sampling sigmas each through its own head, references at their own size, the training adapter) follows
+  ai-toolkit's `minimax_h3_image.py`.
 
 ## LTX 2.5 (Lightricks) — LTX-2.x Community License Agreement
 

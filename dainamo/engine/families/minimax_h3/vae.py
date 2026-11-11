@@ -1,7 +1,9 @@
 # Ported from ai-toolkit (Ostris, LLC — MIT License),
-# extensions_built_in/diffusion_models/minimax_h3/src/vae.py. Changes for Dainamo: no ai-toolkit loader mixin (Dainamo loads ComfyUI files, including int8-ConvRot decoder linears, itself).
+# extensions_built_in/diffusion_models/minimax_h3/src/vae.py. Changes for Dainamo: no ai-toolkit loader mixin (Dainamo loads ComfyUI files, including int8-ConvRot decoder linears, itself),
+# and MiniMax-H3-Image's decoder is built here (``MiniMaxH3ImageVAE``) rather than loaded through its own loader.
 # MiniMax-H3 itself (weights and the architecture this code implements) is distributed by MiniMax under the
-# MiniMax H3 Community License; see THIRD_PARTY_NOTICES.md and NOTICE.
+# MiniMax H3 Community License, and MiniMax-H3-Image under the MiniMax-H3-Image Community License; see
+# THIRD_PARTY_NOTICES.md and NOTICE.
 """MiniMax-H3 video VAE -- causal 3D-CNN encoder + non-causal 36-layer ViT decoder.
 
 16x spatial / 4x temporal compression, 24 latent channels, per-channel
@@ -20,6 +22,10 @@ default for both encode and decode -- the model was released that way and
 the released frames are the blended-tile ones. The checkpoint is float32
 and the released decode recipe is fp16 autocast over the fp32 weights, with
 the token embedder, output projection, and every norm kept in fp32.
+
+MiniMax-H3-Image's VAE (``MiniMaxH3ImageVAE``) has the same encoder, weight
+for weight, and a smaller single-frame decoder: 24 layers, 16 heads, rope over
+(h, w) on half of each head, one latent frame to one image.
 """
 
 import math
@@ -343,6 +349,7 @@ class ViTDecoder3d(nn.Module):
         rope_theta=100.0,
         rope_dim_ratio=0.75,
         eps=1e-5,
+        rope_axes=3,
     ):
         super().__init__()
         dim = heads * head_dim
@@ -350,8 +357,12 @@ class ViTDecoder3d(nn.Module):
         self.patch_size_t = patch_size_t
         self.out_channels = out_channels
         self.num_register_tokens = num_register_tokens
+        # MiniMax-H3-Image: 2, rope over (h, w) only (single-frame latents)
+        self.rope_axes = rope_axes
 
-        self.rope = RotaryEmbedding3d(int(head_dim * rope_dim_ratio), theta=rope_theta)
+        self.rope = RotaryEmbedding3d(
+            int(head_dim * rope_dim_ratio), theta=rope_theta, num_axes=rope_axes
+        )
         self.x_embedder = nn.Linear(in_channels, dim)
         self.register_tokens = nn.Parameter(torch.zeros(1, num_register_tokens, dim))
         # unused at inference; kept so the checkpoint loads strict
@@ -397,13 +408,15 @@ class ViTDecoder3d(nn.Module):
         grids = [
             2.0 * (torch.arange(0.5, size, dtype=torch.float32, device=z.device) / size)
             - 1.0
-            for size in (t, h, w)
+            for size in (t, h, w)[-self.rope_axes :]
         ]
         position_ids = torch.stack(
             torch.meshgrid(*grids, indexing="ij"), dim=-1
-        ).flatten(0, 2)
+        ).flatten(0, self.rope_axes - 1)
         position_ids = position_ids.unsqueeze(0).expand(b, -1, -1)
-        suffix_ids = position_ids.new_zeros((b, self.num_register_tokens + 1, 3))
+        suffix_ids = position_ids.new_zeros(
+            (b, self.num_register_tokens + 1, self.rope_axes)
+        )
         with torch.autocast(device_type=z.device.type, enabled=False):
             rotary_emb = self.rope(torch.cat([position_ids, suffix_ids], dim=1))
 
@@ -464,6 +477,8 @@ class MiniMaxH3VideoVAE(nn.Module):
         tile_size=256,
         tile_overlap_min=64,
         tiling=True,
+        decoder_patch_size_t=None,
+        decoder_rope_axes=3,
     ):
         super().__init__()
         self.latent_channels = latent_channels
@@ -501,7 +516,9 @@ class MiniMaxH3VideoVAE(nn.Module):
             in_channels=latent_channels,
             out_channels=out_channels,
             patch_size=self.spatial_compression,
-            patch_size_t=self.temporal_compression,
+            patch_size_t=self.temporal_compression
+            if decoder_patch_size_t is None
+            else decoder_patch_size_t,
             num_layers=decoder_num_layers,
             heads=decoder_heads,
             head_dim=decoder_head_dim,
@@ -509,6 +526,7 @@ class MiniMaxH3VideoVAE(nn.Module):
             ffn_mult=decoder_ffn_mult,
             rope_theta=rope_theta,
             rope_dim_ratio=rope_dim_ratio,
+            rope_axes=decoder_rope_axes,
         )
 
         if latents_mean is None:
@@ -811,5 +829,42 @@ class MiniMaxH3VideoVAE(nn.Module):
                 dec = self._decode_video(z)
 
         # out-of-place so gradients can flow through decode (pixel-space losses)
+        dec = dec.float() * self.pixel_std + self.pixel_mean
+        return dec.clamp(0.0, 1.0) * 2.0 - 1.0
+
+
+class MiniMaxH3ImageVAE(MiniMaxH3VideoVAE):
+    """MiniMax-H3-Image's VAE: the H3 encoder (the same weights, so image
+    latents match the video model's) with a single-frame 2D ViT decoder (24
+    layers, 16 heads, rope over (h, w) on half of each head, patch_size_t 1).
+    One latent frame decodes straight to one image, spatially tiled like the
+    release (256 px tiles, >= 64 px overlap, blended in pixel space). The
+    release's VAE is fp32 (ComfyUI's repack fp16); the decode runs at the
+    weights' precision, without autocast."""
+
+    # the release stores the 1x1 post-quant conv as a Conv2d: (24, 24, 1, 1)
+    POST_QUANT_2D = "post_quant_conv.weight"
+
+    def __init__(self, decoder_num_layers=24, **kwargs):
+        super().__init__(
+            decoder_num_layers=decoder_num_layers,
+            decoder_heads=16,
+            rope_dim_ratio=0.5,
+            decoder_patch_size_t=1,
+            decoder_rope_axes=2,
+            **kwargs,
+        )
+
+    def decode(self, latents, autocast_fp16=False):
+        """Normalized (B, 24, 1, h, w) -> (B, 3, 1, H, W) in [-1, 1]."""
+        if latents.shape[2] != 1:
+            raise ValueError(
+                f"MiniMax-H3-Image decodes single-frame latents only, got {latents.shape[2]}"
+            )
+        shape = (1, -1, 1, 1, 1)
+        z = latents.float() * self.latents_std.view(shape) + self.latents_mean.view(
+            shape
+        )
+        dec = self._decode_clip(z.to(self.post_quant_conv.weight.dtype))
         dec = dec.float() * self.pixel_std + self.pixel_mean
         return dec.clamp(0.0, 1.0) * 2.0 - 1.0

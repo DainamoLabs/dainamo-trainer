@@ -41,7 +41,8 @@ dainamo/
       moss_image/         MOSS-Image
       qwen_image_2/       Qwen-Image 2.1, with its RGBA VAE
       ltx2/               LTX 2.5: diffusers' LTX-2 classes loaded from ComfyUI files
-      minimax_h3/         MiniMax H3: transformer, sequence packing, text encoder, video and audio VAEs
+      minimax_h3/         MiniMax H3: transformer (and its PDD heads), sequence packing, text encoder, video, image and audio VAEs
+      minimax_h3_image/   MiniMax H3 Image: its driver on MiniMax H3's model code, and its license
       yue2/               YuE2 (music)
   assets/                 bundled copies of those for the families whose licenses allow it, and FLUX 3's upsampler prompts (see its README)
   server/
@@ -132,6 +133,7 @@ only the header matters.
 | `test_flux3_klein.py` | the FLUX 3 Image Klein DiT against the reference on a small config (CFG packs, mixed reference layouts, fused qkv), its text encoding, ids and schedule, flow-map files refused, the download list |
 | `test_ideogram4.py` | the Ideogram 4 DiT against a small copy of Ideogram's reference (padded prompts, the unconditional pass, timestep rounding), the text encoding against a tiny Qwen3-VL (chat template, layer taps, projection), the presets' schedules and guidance against the reference loop, latent packing and statistics, JSON captions (the verifier's rules, tidying, Auto-Caption's x-first boxes, the trigger), the unconditional model's loading and projection, the download list. With the real files, their keys |
 | `test_minimax.py` | MiniMax H3's packed sequences: per-row timesteps, first-frame and reference rows, audio and no audio, and that the sampler lands on the clean latent given the true velocity |
+| `test_minimax_h3_image.py` | MiniMax H3 Image: the PDD heads' weights on its sigma grid (training and sampling), the final layer's blend and no audio stream, the 6 training sigmas and the noise range, edits' reference rows at their own size, masks, the 4 MP canvas and the resize back, that the sampler lands on the clean latent given the true velocity, file signatures against MiniMax H3's, the download list |
 | `test_yue2.py` | music: lyrics split from captions, songs cut into clips, music job settings and sample cards, padded composer conditions, a training step reaching the LoRA and its ComfyUI names, the midpoint solver, saved songs and the audio health check. With the real checkpoint, the prompt format, the VRAM projection and the VAE's loudness envelope |
 | `test_refmod.py` | RefMod files against the pack's format (standalone, older, audio and bundle files), grid refinement, the token cap and strength, making them from images, clips and sound, sheets and the plan of what's made, the Sandbox's worker making one, reference audio in the prompt, generating with them, RefMod jobs end to end |
 | `test_offload.py` | block swapping gives exactly the same outputs and LoRA gradients as a model held on the GPU, and a finetune's streamed blocks the same weights; streamed text encoders (Low VRAM); shared pinned slabs; parking models and optimizer state mid-training; saved activations in RAM giving the same loss and gradients |

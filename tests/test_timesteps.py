@@ -116,6 +116,12 @@ def test_every_familys_timesteps_land_in_the_noise_range(name):
             eps = 1e-6  # float32 rounding of the range's ends
             assert t.shape == (4096,) and float(t.min()) >= max(lo, d.timestep_floor) - eps, (mode, lo, hi)
             assert float(t.max()) <= hi + eps, (mode, lo, hi)
+            if "timesteps" in vars(cls):  # a fixed set of noise levels (MiniMax H3 Image's PDD heads): the range
+                # picks among them rather than rescaling, so every draw is one of the family's own, inside the range
+                levels = d.sample_timesteps(4096, (32, 32), base).unique()
+                inside = levels[(levels >= lo - eps) & (levels <= hi + eps)]
+                assert torch.isin(t, inside).all() and len(t.unique()) == len(inside), (mode, lo, hi)
+                continue
             # the distribution keeps its shape: a linear map of the family's own
             torch.manual_seed(1)
             own = d.sample_timesteps(64, (32, 32), base)
