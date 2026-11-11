@@ -168,7 +168,7 @@ def _style_number(st: dict, key: str, what: str, kind, low: float, high: float):
 
 
 def _check_caption_styles(v: dict) -> dict:
-    from ..captioner import MAX_TOKENS
+    from ..captioner import CAPTION_FORMATS, MAX_TOKENS
 
     styles, seen = [], set()
     for st in v.get("styles") or []:
@@ -181,7 +181,11 @@ def _check_caption_styles(v: dict) -> dict:
             raise HTTPException(400, f"Caption style {name!r} needs a prompt")
         seen.add(sid)
         # the optional fields only when set: a style without them uses the caption provider's settings
-        out = {"id": sid, "name": name, "prompt": prompt, **({"system": system} if system else {})}
+        fmt = str(st.get("format") or "")
+        if fmt not in CAPTION_FORMATS:
+            raise HTTPException(400, f"Caption style {name!r}: unknown reply format {fmt!r}")
+        out = {"id": sid, "name": name, "prompt": prompt, **({"system": system} if system else {}),
+               **({"format": fmt} if fmt else {})}
         for key, what, kind, low, high in (("temperature", "Temperature", float, 0, 2),
                                            ("max_tokens", "Max tokens", int, 16, MAX_TOKENS)):
             val = _style_number(st, key, what, kind, low, high)

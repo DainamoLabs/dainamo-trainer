@@ -16,8 +16,9 @@ DB_PATH = os.path.join(DATA_DIR, "dainamo.db")
 # data/, or inside a data folder set with DAINAMO_DATA
 OUTPUT_DIR = os.path.join(DATA_DIR if "DAINAMO_DATA" in os.environ else os.path.dirname(DATA_DIR), "output")
 
-# Auto-Caption styles: the prompt sent with each image, and optionally a system prompt and the style's own
-# temperature and max_tokens (left out: the caption provider's). Datasets remember the style they were captioned
+# Auto-Caption styles: the prompt sent with each image, and optionally a system prompt, the style's own temperature
+# and max_tokens (left out: the caption provider's), and the format of the reply ("ideogram4": a JSON caption,
+# checked and tidied; left out: text). Datasets remember the style they were captioned
 # with (in caption_options, with the other Auto-Caption choices).
 DEFAULT_CAPTION_PROMPT = ("Describe this image in one detailed paragraph for training an image generation model. "
                           "Describe the subject, setting, lighting, composition and style. Do not start with 'This image'.")
@@ -74,6 +75,63 @@ FLUX3_CAPTION_STYLE = {
     "max_tokens": 1024,
 }
 
+# Ideogram 4 was trained on JSON captions (dainamo/engine/families/ideogram4/caption.py has the schema). This system
+# prompt is built from the rules of its reference magic prompt (ideogram4 src/ideogram4/magic_prompt_system_prompts/
+# v1.txt, Apache 2.0), turned from expanding a request into describing an image, plus the style_description of its
+# docs/prompting.md. Boxes are asked for x first as "bbox_2d" (how Qwen3-VL and most vision models ground objects);
+# "format": "ideogram4" makes the captioner check the reply and turn them into Ideogram's y-first "bbox"
+# (caption.to_caption). Temperature 0, and room for a busy scene's elements.
+IDEOGRAM4_CAPTION_STYLE = {
+    "id": "ideogram4", "name": "Ideogram 4 (JSON, with boxes)",
+    "prompt": "Write the JSON caption for this image.",
+    "system": "You caption the training images of a text-to-image model that reads structured JSON captions. "
+              "Describe the attached image as ONE JSON object and reply with only that object, minified on one "
+              "line: no Markdown fences, no commentary. Keep non-ASCII characters as they are, never as \\uNNNN "
+              "escapes.\n\n"
+              "Keys, in exactly this order:\n"
+              "{\"high_level_description\":\"...\",\"style_description\":{...},\"compositional_deconstruction\":"
+              "{\"background\":\"...\",\"elements\":[...]}}\n\n"
+              "high_level_description: one sentence, two at most and 50 words at most, that reads like a short "
+              "prompt: the subjects, the medium and the overall composition. Start with the subject, never \"this "
+              "image shows\". Leave the details to the elements. Name landmarks, products, artworks and fictional "
+              "characters you recognize; never name real people.\n\n"
+              "style_description, for a photograph: {\"aesthetics\",\"lighting\",\"photo\",\"medium\":"
+              "\"photograph\",\"color_palette\"}; for anything else: {\"aesthetics\",\"lighting\",\"medium\","
+              "\"art_style\",\"color_palette\"}, keys in that order. aesthetics: a few keywords. lighting: a short "
+              "phrase. photo: the framing, angle and lens cues the image shows. medium: photograph, illustration, "
+              "painting, 3d_render or graphic_design. art_style: the style, briefly (\"flat vector illustration, "
+              "bold outlines\"). color_palette: the image's 3 to 8 dominant colors as uppercase \"#RRGGBB\", the "
+              "most prominent first.\n\n"
+              "background: the scene's shell only: sky, horizon, weather, distant scenery and distant crowds, the "
+              "ground or floor and its state (wet, puddles, reflections), walls, ceiling, and the scene-wide "
+              "lighting. Anything that could be picked up or placed (people, animals, furniture, vehicles, signs, "
+              "decor) is an element instead. Each thing is described in exactly one place.\n\n"
+              "elements: a list, things at the back first. Each is\n"
+              "{\"type\":\"obj\",\"bbox_2d\":[x1,y1,x2,y2],\"desc\":\"...\"} or\n"
+              "{\"type\":\"text\",\"bbox_2d\":[x1,y1,x2,y2],\"text\":\"...\",\"desc\":\"...\"}\n"
+              "- One coherent subject (a person, animal, vehicle, building, plant) is one obj, its parts described "
+              "in its desc; several subjects are several elements.\n"
+              "- desc: 15 to 60 words, starting with what it is, then its major attributes. People: skin tone, "
+              "hair, each garment with its color, expression, pose, what they hold. Objects: shape, material, "
+              "color, markings. Use single quotes for words quoted in prose. No shadows, no camera or blur "
+              "language, no impressions (\"stunning\", \"vibrant\", \"luminous\"): observable properties only.\n"
+              "- Text: every readable piece of text is a text element, each visually separate block its own. "
+              "\"text\" holds the characters exactly as written (case, punctuation, diacritics, original language "
+              "and script), with \\n where a line breaks; its desc gives the size, typeface category, weight, "
+              "color, placement and effects.\n"
+              "- bbox_2d: the element's tight box as [x_min, y_min, x_max, y_max], integers from 0 to 1000 across "
+              "the image's width (x) and height (y), origin at the top left. Give boxes to distinct, placeable "
+              "things: people, animals, products, signs, logos, text blocks. Leave the box out for dense or "
+              "scattered things: a crowd, a field of flowers, falling snow, stars.\n"
+              "- An element may end with its own \"color_palette\" of up to 5 colors.\n\n"
+              "Be definite: one value for each property, never \"or\", \"such as\", \"various\", \"possibly\" or "
+              "\"appears to\". Describe only what is visible. All prose is English; only \"text\" keeps the image's "
+              "language. Reply with the JSON object only.",
+    "temperature": 0,
+    "max_tokens": 2048,
+    "format": "ideogram4",
+}
+
 CAPTION_STYLES = [
     {"id": "detailed", "name": "Detailed paragraph", "prompt": DEFAULT_CAPTION_PROMPT},
     {"id": "short", "name": "One sentence",
@@ -89,6 +147,7 @@ CAPTION_STYLES = [
                "frames, so don't describe sounds. Do not start with 'This video'."},
     MOSS_CAPTION_STYLE,
     FLUX3_CAPTION_STYLE,
+    IDEOGRAM4_CAPTION_STYLE,
 ]
 
 DEFAULT_SETTINGS = {
@@ -175,6 +234,8 @@ MIGRATIONS: list = [
     "ALTER TABLE jobs ADD COLUMN folder TEXT;",
     # 5: the FLUX 3 caption style, for caption styles saved before it was a default
     lambda c: _add_caption_style(c, FLUX3_CAPTION_STYLE),
+    # 6: the Ideogram 4 caption style, for caption styles saved before it was a default
+    lambda c: _add_caption_style(c, IDEOGRAM4_CAPTION_STYLE),
 ]
 
 

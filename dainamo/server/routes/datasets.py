@@ -256,6 +256,25 @@ def put_caption(c: CaptionIn):
     return {"ok": True}
 
 
+class CaptionCheckIn(BaseModel):
+    text: str
+    format: str = "ideogram4"
+
+
+@router.post("/captions/check")
+def check_caption(c: CaptionCheckIn):
+    """What's wrong with a structured caption or prompt (the layout editor's warnings), and the caption in the form
+    its model was trained on (None when the text isn't one)."""
+    if c.format != "ideogram4":
+        raise HTTPException(400, f"Unknown caption format {c.format!r}")
+    from ...engine.families.ideogram4 import caption as ideogram
+
+    parsed = ideogram.parse(c.text)
+    tidy = ideogram.dumps(ideogram.tidy(parsed)) if parsed is not None and "compositional_deconstruction" in parsed \
+        else None
+    return {"problems": ideogram.problems(c.text), "tidy": tidy}
+
+
 @router.delete("/media")
 def delete_media(path: str):
     d = _dataset_file(path)

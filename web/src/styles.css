@@ -1313,3 +1313,43 @@ input[type="range"].player-seek:focus-visible { outline: 2px solid var(--accent-
 .transfer-total { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 2px; }
 .transfer-parts > .transfer-dataset { align-items: center; }
 .transfer-dataset select { width: min(340px, 60%); flex: none; }
+
+/* ---- layout editor (Ideogram 4 JSON captions: components/LayoutEditor.tsx) ---- */
+.lay { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(320px, 1fr); gap: 18px; align-items: start; }
+.lay-left { position: sticky; top: 0; display: flex; flex-direction: column; gap: 8px; }
+.lay-canvas-wrap { display: flex; justify-content: center; background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; }
+.lay-canvas { position: relative; max-width: 100%; background: #1a1a1a repeating-linear-gradient(45deg, transparent 0 12px, rgba(255,255,255,0.025) 12px 24px); border-radius: 4px; cursor: crosshair; touch-action: none; user-select: none; overflow: hidden; }
+.lay-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.lay-canvas.waiting { box-shadow: 0 0 0 2px var(--accent-line); }
+.lay-canvas img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; pointer-events: none; opacity: 0.85; }
+.lay-box { --c: #5aa7ff; position: absolute; border: 1.5px solid var(--c); background: color-mix(in srgb, var(--c) 10%, transparent); cursor: move; }
+.lay-box.text { --c: var(--accent); }
+.lay-box.on { border-width: 2px; background: color-mix(in srgb, var(--c) 22%, transparent); z-index: 2; }
+.lay-tag { position: absolute; top: 0; left: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 16px; padding: 0 5px; background: var(--c); color: #000; font-weight: 600; border-bottom-right-radius: 4px; pointer-events: none; }
+.lay-handle { position: absolute; width: 10px; height: 10px; background: #fff; border: 2px solid var(--c); border-radius: 2px; }
+.lay-handle.c0 { top: -6px; left: -6px; cursor: nwse-resize; }
+.lay-handle.c1 { top: -6px; right: -6px; cursor: nesw-resize; }
+.lay-handle.c2 { bottom: -6px; right: -6px; cursor: nwse-resize; }
+.lay-handle.c3 { bottom: -6px; left: -6px; cursor: nesw-resize; }
+.lay-style { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; margin-top: 4px; }
+.lay-el { --c: #5aa7ff; display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border); border-left: 3px solid var(--c); border-radius: 8px; background: var(--panel-2); }
+.lay-el.text { --c: var(--accent); }
+.lay-el.on { border-color: var(--border-strong); border-left-color: var(--c); background: var(--panel-3); }
+.lay-el .seg button { padding: 3px 9px; font-size: 12px; }
+.lay-num { min-width: 22px; height: 22px; border-radius: 6px; background: var(--c); color: #000; font-weight: 700; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
+.lay-palette { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.lay-swatch { position: relative; display: inline-flex; }
+.lay-swatch input[type="color"] { width: 28px; height: 24px; padding: 0; border: 1px solid var(--border-strong); border-radius: 5px; background: none; cursor: pointer; }
+.lay-swatch-x { all: unset; position: absolute; top: -6px; right: -6px; width: 14px; height: 14px; border-radius: 50%; background: var(--panel-3); border: 1px solid var(--border-strong); display: none; align-items: center; justify-content: center; cursor: pointer; }
+.lay-swatch-x svg { width: 9px; height: 9px; }
+.lay-swatch:hover .lay-swatch-x, .lay-swatch-x:focus-visible { display: inline-flex; }
+.lay-problems { margin: 0; padding: 8px 10px 8px 26px; border: 1px solid rgba(245, 184, 61, 0.35); border-radius: 8px; color: var(--warn); font-size: 12px; background: rgba(245, 184, 61, 0.06); }
+.lay-json { white-space: pre-wrap; word-break: break-all; max-height: 180px; overflow: auto; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin: 6px 0 0; font-size: 11.5px; }
+.layout-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+@media (max-width: 760px) {
+  .lay { grid-template-columns: 1fr; }
+  .lay-left { position: static; }
+  .lay-style { grid-template-columns: 1fr; }
+}
+.cap-layout { padding: 0 10px 8px; }
+.file-body .cap-layout { padding: 4px 0 0; }

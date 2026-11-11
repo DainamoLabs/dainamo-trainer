@@ -5,6 +5,7 @@ import {
   type MediaKind, type Upscalers, type Workflow,
 } from "../api";
 import { IconCheck, IconPlayFill, IconPlus, IconRefresh, IconRight, IconSparkle, IconStop, IconTarget, IconTrash, IconUpscale, IconX } from "../components/icons";
+import { LayoutButton, isCaption } from "../components/LayoutEditor";
 import { CompareDialog, type CompareTarget } from "../components/Likeness";
 import { MakeRefModDialog, NEW_REFMOD, type RefModDraft } from "../components/MakeRefMod";
 import {
@@ -552,13 +553,16 @@ export default function Sandbox({ families, workflows, gpus, ram }: {
       && e.images === images.join(", ") ? e : null;
   };
   const reusable = form.random_seed ? null : enhancedFor(form.seed);
+  // a JSON caption (Ideogram 4's layout) goes as it is: a rewrite would turn it into prose
+  const structured = isCaption(form.prompt);
+  const enhance = form.enhance && !music && !structured;
 
   const generate = async () => {
     setBusy(true);
     try {
       let prompt = form.prompt;
       let seed = form.random_seed ? -1 : form.seed;
-      if (form.enhance && !music) {
+      if (enhance) {
         if (seed < 0) seed = Math.floor(Math.random() * 2 ** 31); // the rewrite is made for this seed
         let e = enhancedFor(seed);
         if (!e) {
@@ -574,7 +578,7 @@ export default function Sandbox({ families, workflows, gpus, ram }: {
       }
       const body = {
         profile_id: form.profile_id, workflow: form.workflow, prompt, negative: form.negative,
-        source_prompt: form.enhance && !music ? form.prompt : "",
+        source_prompt: enhance ? form.prompt : "",
         width, height, frames: video ? form.frames : 1, steps: form.steps, cfg: form.cfg,
         ...(music ? { seconds: form.seconds, lyrics: form.lyrics } : {}),
         sampler: form.sampler, scheduler: form.scheduler, shift: form.shift.trim() === "" ? null : Number(form.shift),
@@ -755,6 +759,13 @@ export default function Sandbox({ families, workflows, gpus, ram }: {
               onChange={(e) => setForm({ prompt: e.target.value })}
               onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && canGo) generate(); }} />
           </label>
+          {family?.caption_format === "ideogram4" && !music && (
+            <div className="layout-row">
+              <LayoutButton value={form.prompt} onChange={(v) => setForm({ prompt: v })} size={[width, height]} title="Prompt layout" />
+              <span className="help">{isCaption(form.prompt) ? "A JSON caption, as Ideogram 4 was trained on."
+                : "Ideogram 4 was trained on JSON captions: lay the prompt out, with objects and text placed in boxes."}</span>
+            </div>
+          )}
           {music && (
             <label className="field">
               <span>Lyrics<Info text={INFO.lyrics} /></span>
@@ -768,7 +779,9 @@ export default function Sandbox({ families, workflows, gpus, ram }: {
               <input type="checkbox" checked={form.enhance} onChange={(e) => setForm({ enhance: e.target.checked, enhanced: null })} />
               Enhance prompt with the caption provider<Info text={INFO.enhance} />
             </label>
-            {form.enhance && (reusable ? (
+            {form.enhance && structured ? (
+              <span className="help">The prompt is a JSON caption, so it goes as written, without a rewrite.</span>
+            ) : form.enhance && (reusable ? (
               <div className="sbx-enhanced">
                 <div className="faint small">Enhanced for seed {reusable.seed}; used again while the prompt and seed stay the same</div>
                 <div>{reusable.text}</div>

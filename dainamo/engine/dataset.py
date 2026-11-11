@@ -120,9 +120,15 @@ def split_lyrics(caption: str) -> tuple[str, str]:
 
 
 def apply_trigger(caption: str, trigger: str) -> str:
+    """The caption with the dataset's trigger word first, unless it's already in it. An Ideogram 4 JSON caption gets
+    it at the start of its high-level description, so it stays a caption the model reads."""
+    from .families.ideogram4.caption import with_trigger
+
     trigger = (trigger or "").strip()
     if not trigger or trigger.lower() in caption.lower():
         return caption
+    if caption.lstrip().startswith("{") and (structured := with_trigger(caption, trigger)) is not None:
+        return structured
     return f"{trigger}, {caption}" if caption else trigger
 
 

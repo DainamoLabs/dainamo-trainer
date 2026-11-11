@@ -1,4 +1,5 @@
-"""The FLUX.2 image autoencoder, shared by the families built on it (MOSS-Image, FLUX.2 Klein, FLUX 3 Image Klein).
+"""The FLUX.2 image autoencoder, shared by the families built on it (MOSS-Image, FLUX.2 Klein, FLUX 3 Image Klein,
+Ideogram 4).
 
 An 8x VAE with 32 latent channels, whose latents are packed 2x2 into 128-channel tokens at 1/16 of the image and
 normalised by the batch-norm statistics the file carries (``bn.running_mean`` / ``bn.running_var``). Loads
@@ -6,7 +7,8 @@ ComfyUI's single file (BFL layout) or a diffusers export into diffusers' ``Autoe
 pipelines run it in fp32, and so does this.
 
 Families keep latents in the packed, normalised form: ``encode`` gives (128, H/16, W/16), the layout the
-diffusion models take their image tokens in (``pack_latents``: channel = c * 4 + 2 * dy + dx).
+diffusion models take their image tokens in (``pack_latents``: channel = c * 4 + 2 * dy + dx). Ideogram 4 packs
+and normalises them its own way, so it takes the unpacked latents (``encode_raw`` / ``decode_raw``).
 """
 
 from __future__ import annotations
@@ -87,6 +89,17 @@ class Flux2VAE:
         """packed latents (B, 128, h, w) -> pixels (B, 3, 16h, 16w) in [-1, 1], fp32."""
         z = latents.to(self.device, torch.float32) * self.bn_std + self.bn_mean
         return self.vae.decode(unpack_latents(z)).sample.float().clamp(-1, 1)
+
+    # a family that packs and normalises the latents its own way (Ideogram 4) works with them as the VAE makes them
+    @torch.no_grad()
+    def encode_raw(self, pixels: torch.Tensor) -> torch.Tensor:
+        """pixels (1, 3, H, W) in [-1, 1] -> the latent distribution's mode (1, 32, H/8, W/8), fp32 on the GPU."""
+        return self.vae.encode(pixels.to(self.device, torch.float32)).latent_dist.mode()
+
+    @torch.no_grad()
+    def decode_raw(self, z: torch.Tensor) -> torch.Tensor:
+        """latents (B, 32, h, w) as ``encode_raw`` gives them -> pixels (B, 3, 8h, 8w) in [-1, 1], fp32."""
+        return self.vae.decode(z.to(self.device, torch.float32)).sample.float().clamp(-1, 1)
 
 
 def unload(vae: Flux2VAE | None) -> None:

@@ -20,6 +20,7 @@ _DRIVERS = [
     (".moss_image.driver", "MossImageDriver"),
     (".minimax_h3.driver", "MinimaxH3Driver"),
     (".qwen_image_2.driver", "QwenImage2Driver"),
+    (".ideogram4.driver", "Ideogram4Driver"),
     (".ltx2.driver", "LTX25Driver"),
     (".yue2.driver", "YuE2Driver"),
 ]

@@ -110,6 +110,40 @@ The FLUX.2 Klein 4B **weights** (Base and distilled) are Apache License 2.0. The
 Non-Commercial License v2.1 (copy in `dainamo/engine/families/flux2_klein/FLUX_NON_COMMERCIAL_LICENSE.txt`):
 non-commercial and non-production use only; a LoRA trained on them is a derivative under it. Dainamo ships no weights.
 
+## Ideogram 4 (Ideogram) — Apache License 2.0; weights under the Ideogram 4 Non-Commercial Model Agreement
+
+Upstream: https://github.com/ideogram-oss/ideogram4 (the reference inference code, Apache License 2.0, by
+Ideogram), at commit `990fe1c4e950bb9e9dc90e01c0ad98ba434f83c2`.
+
+- `dainamo/engine/families/ideogram4/model.py`: the DiT, ported from `src/ideogram4/modeling_ideogram4.py`.
+  Changes: no packed segment ids (prompts of different lengths are left-padded, with a mask only when they
+  differ), the text projection split off to run with the text encoder, per-block gradient checkpointing.
+- `dainamo/engine/families/ideogram4/latent_norm.py`: the latent statistics from `src/ideogram4/latent_norm.py`,
+  copied as data.
+- `dainamo/engine/families/ideogram4/driver.py`: Dainamo's own. The text encoding (Qwen3-VL-8B's chat template,
+  its 13 tapped layers), latent packing, the presets' logit-normal schedules and the guidance schedule follow
+  `pipeline_ideogram4.py`, `scheduler.py`, `sampler_configs.py` and `constants.py`.
+- `dainamo/engine/families/ideogram4/caption.py`: the JSON caption schema and checks follow
+  `src/ideogram4/caption_verifier.py` and `docs/prompting.md`. The "Ideogram 4 (JSON, with boxes)" caption style in
+  `dainamo/server/db.py` adapts the rules of `src/ideogram4/magic_prompt_system_prompts/v1.txt` to describing an
+  image.
+- `tests/test_ideogram4.py` checks the port against small copies of the reference's model, schedule and sampling
+  loop, as its docstring says.
+
+The Ideogram 4 **weights** are under the Ideogram 4 Non-Commercial Model Agreement (copy in
+`dainamo/engine/families/ideogram4/IDEOGRAM_4_NON_COMMERCIAL_LICENSE.txt`): non-commercial use only. A LoRA is a
+Model Derivative: it's shared under the same agreement, with its attribution notice, which Dainamo writes into
+every Ideogram 4 LoRA's metadata. Dainamo ships no weights.
+
+## Qwen3-VL-8B-Instruct (Qwen) — Apache License 2.0
+
+Upstream: https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct. Copyright 2025 The Qwen Team.
+
+- `dainamo/assets/Qwen--Qwen3-VL-8B-Instruct/`: the release's model and generation configs, copied unchanged (see
+  `dainamo/assets/README.md`). Ideogram 4's text encoder is built from them.
+
+Licensed under the Apache License, Version 2.0 (`dainamo/assets/LICENSE-Apache-2.0.txt`).
+
 ## FLUX 3 Image Klein (Black Forest Labs) — Apache License 2.0; weights under the FLUX Kommunity License
 
 Upstream: https://github.com/black-forest-labs/flux-3-image-klein (the reference inference code, Apache License

@@ -109,7 +109,7 @@ function CaptionStyles({ value, onChange, provider }: {
   };
   // what Advanced holds for this style, shown beside it while it's closed
   const own = [cur.system && "system prompt", cur.temperature != null && `temperature ${cur.temperature}`,
-    cur.max_tokens != null && `${cur.max_tokens} tokens at most`].filter(Boolean) as string[];
+    cur.max_tokens != null && `${cur.max_tokens} tokens at most`, cur.format === "ideogram4" && "Ideogram 4 JSON"].filter(Boolean) as string[];
   const remove = () => {
     const rest = styles.filter((x) => x.id !== cur.id);
     put(rest, value.default === cur.id ? rest[0].id : value.default);
@@ -151,7 +151,14 @@ function CaptionStyles({ value, onChange, provider }: {
                   onChange={(e) => edit({ max_tokens: e.target.value === "" ? undefined : Number(e.target.value) })} />
               </label>
             </div>
-            <span className="help">Blank uses the caption provider's. About 1024 tokens is plenty for a caption: FLUX 3's prompt upsampler allows 3584, room for layout tables, but its captions run 100 to 350 words, so the FLUX 3 style stops at 1024.</span>
+            <span className="help">Blank uses the caption provider's. About 1024 tokens is plenty for a caption: FLUX 3's prompt upsampler allows 3584, room for layout tables, but its captions run 100 to 350 words, so the FLUX 3 style stops at 1024. A JSON caption with boxes for a busy scene needs about 2048.</span>
+            <label className="field"><span>Reply format</span>
+              <select value={cur.format || ""} onChange={(e) => edit({ format: (e.target.value || undefined) as CaptionStyle["format"] })}>
+                <option value="">Text: saved as written</option>
+                <option value="ideogram4">Ideogram 4 JSON caption</option>
+              </select>
+              <span className="help">An Ideogram 4 reply must be a JSON caption. Its boxes, asked for as <code>bbox_2d</code> [x_min, y_min, x_max, y_max] (how vision models give them), become Ideogram's y-first <code>bbox</code>, and its keys are put in the order the model was trained on. A reply that isn't a JSON caption isn't saved; the file shows as an error.</span>
+            </label>
           </div>
         </details>
       </div>

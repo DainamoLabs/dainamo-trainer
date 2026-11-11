@@ -10,9 +10,11 @@ the dataset's trigger word, and changing it there doesn't change the dataset's.
 - **Caption style** is the prompt sent with each file: a detailed paragraph,
   one sentence, tags, a video style, MOSS-Image's own style (quotes visible
   text exactly and describes its layout, as MOSS-Image was trained), FLUX 3's
-  (see [The FLUX 3 style](#the-flux-3-style)), or your own. Styles are edited
-  in Settings; under **Advanced**, a style can also have a system prompt and
-  its own temperature and max tokens (blank ones are the caption provider's).
+  (see [The FLUX 3 style](#the-flux-3-style)), Ideogram 4's JSON captions (see
+  [The Ideogram 4 style](#the-ideogram-4-style)), or your own. Styles are
+  edited in Settings; under **Advanced**, a style can also have a system prompt,
+  its own temperature and max tokens (blank ones are the caption provider's),
+  and a reply format: text, or an Ideogram 4 JSON caption.
 - **Clips**: the captioner sees several frames (6 by default) with their
   times, so it can describe motion. By default it describes only the first 39
   frames, the part a job with the default clip length trains on; set the frame
@@ -68,6 +70,62 @@ encoder](#text-encoder). Settings names it "FLUX 3 prompt upsampler". Inside,
 the file is laid out like MOSS-Image's encoder, so Dainamo tells it by its name:
 keep "upsampler" or "pup" in the file name. No profile uses it, and Model files
 doesn't offer it as MOSS-Image's text encoder.
+
+### The Ideogram 4 style
+
+Ideogram 4 was trained on JSON captions, not prose:
+
+```json
+{"high_level_description":"A golden retriever riding a skateboard down a sunny sidewalk.",
+ "style_description":{"aesthetics":"warm, playful","lighting":"bright afternoon sunlight","photo":"eye-level, 85mm lens","medium":"photograph","color_palette":["#F5C542","#87CEEB"]},
+ "compositional_deconstruction":{"background":"A sidewalk lined with green hedges.","elements":[
+   {"type":"obj","bbox":[200,300,800,900],"desc":"A golden retriever on a red skateboard."},
+   {"type":"text","bbox":[657,40,755,142],"text":"F1","desc":"Large, stylized red logo."}]}}
+```
+
+(shown on several lines here; captions are written on one). The style has
+either `photo` (a photograph) or `art_style` (anything else), and its keys come
+in a fixed order. The order of every key matters to the model. The background is
+the scene's shell; each object or block of text is an element, listed back to
+front, with an optional box: `[y_min, x_min, y_max, x_max]`, whole numbers from
+0 to 1000 across the image's height and width, measured from the top left. A
+text element holds its words exactly, `\n` where a line breaks.
+
+**Ideogram 4 (JSON, with boxes)** asks the caption provider for that caption.
+Its system prompt is built from the rules of Ideogram's own prompt expander
+(what goes in the background and what's an element, one element per subject,
+every readable text, being definite), turned to describing an image. It asks for
+boxes as `bbox_2d` `[x_min, y_min, x_max, y_max]`, the way Qwen3-VL and most
+vision models give them; Dainamo turns them into Ideogram's y-first `bbox`, puts
+the keys in the trained order, and fixes what it safely can (color case, boxes
+with their corners swapped). A reply that isn't a JSON caption isn't saved; the
+file is listed with the reason. It samples at temperature 0 with up to 2048
+tokens. A vision model that grounds objects well (Qwen3-VL, for one) places the
+boxes best.
+
+**Add to each caption** and a dataset's trigger word go at the start of the
+high-level description, so the caption stays one the model can read.
+
+### Layouts
+
+A **layout editor** writes these captions by hand: a canvas of the image's
+shape on the left, the caption's parts on the right. Drag on an empty spot to
+draw a new object's box, drag a box to move it, or drag a corner to resize it;
+arrows nudge the chosen box, and Delete removes its box (the model then places
+the element itself). Text elements take their words exactly, Enter for a new
+line. The editor writes the keys in the trained order and lists anything the
+model wasn't trained on (a missing description, a style without its lighting).
+
+Since the canvas has the image's shape, draw things at the shape they should
+have: a square drawn on a wide canvas is a square in the image, though its
+numbers aren't equal.
+
+- **Sandbox**: with an Ideogram 4 profile, **Layout…** under the prompt, on a
+  canvas of the size being generated. Enhance prompt leaves a JSON caption as it
+  is.
+- **New job**: **Layout…** on each sample prompt card, at the card's size.
+- **Datasets**: in a dataset with JSON captions, each image's caption shows its
+  description and a **Layout…** button, with the boxes over the image itself.
 
 ## Caption provider
 

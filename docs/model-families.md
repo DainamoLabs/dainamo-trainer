@@ -7,6 +7,7 @@
 | Qwen-Image 2.1 | the Qwen-Image 2.1 DiT (base or Turbo), Qwen3-VL-8B, Qwen-Image 2.1 VAE (RGBA) | Images with a source image (from a [source dataset](datasets.md#edit-datasets-sources-and-results), or `_refs`) train as edits, the caption the instruction; images without train text-to-image. Transparent PNGs train as RGBA. Sample cards can add reference images to render an edit. Turbo needs its training adapter. |
 | FLUX.2 Klein | FLUX.2 Klein 4B or 9B (Base to train; distilled works too), Qwen3-4B for the 4B or Qwen3-8B for the 9B, FLUX.2 VAE | The text encoder can be a ComfyUI single file or a Hugging Face folder (sharded). The profile's variant sets the sampling defaults: Base 28 steps at CFG 4, distilled 4 steps without CFG. Images with a source image train as edits, as for Qwen-Image 2.1; the Sandbox's Edit workflow takes reference images. The 9B weights are non-commercial. |
 | FLUX 3 Image Klein | FLUX 3 Image Klein Base (bf16, int8_convrot or nvfp4), Qwen3-VL-4B, FLUX.2 VAE | Images with a source image (from a [source dataset](datasets.md#edit-datasets-sources-and-results), or `_refs`) train as edits; images without train text-to-image. Sample cards and the Sandbox's Edit workflow take up to 10 reference images. Samples at CFG 4; the distilled (flow-map) file isn't supported. Caption with the [FLUX 3 style](captions.md#the-flux-3-style), which writes captions the way the prompt upsampler the model was trained with does (Model files can download the upsampler itself, for captions). The weights are gated: accept the FLUX Kommunity License on Hugging Face before Download. |
+| Ideogram 4 | the Ideogram 4 DiT and its unconditional model (fp8 scaled, int8 convrot or nvfp4), Qwen3-VL-8B, FLUX.2 VAE | Trained on JSON captions: caption with the [Ideogram 4 style](captions.md#the-ideogram-4-style), and lay out sample prompts with the [layout editor](captions.md#layouts). Only the DiT trains; the unconditional model is what samples guide against (CFG 7, then 3 for the last steps, as the reference's presets), and only samples load it, every block streamed from about 9 GB of system RAM. A profile picks the quality (48 steps), default (20) or turbo (12) preset. Non-commercial. |
 | LTX 2.5 (video + audio) | the 22B DiT (dev or distilled), Gemma 4 12B with LTX's projection, video VAE (diffusion decoder or conv), audio VAE | Trains clips and images; clips with sound train audio too. Sample cards can set a frame count and a first frame. Samples are MP4 with 48 kHz audio. |
 | MiniMax H3 (video + audio) | the fl2va or ref2va DiT, Qwen3-VL-32B (NVFP4), video VAE, audio VAE | Trains clips and images; clips with sound train audio too. ref2va trains with references from a reference dataset (or `_refs`). Sample cards can set a frame count and a first frame or references. Samples without CFG (it's guidance-distilled), as MP4 with AAC audio. Makes [RefMods](refmods.md). |
 | YuE2 (music) | the YuE2-3B single file (int8_convrot) | Trains the acoustic model on songs; LoRAs default to strength 2. See [Music](music.md). |
@@ -85,6 +86,12 @@ weights. Whether you may run a model is between you and its license.
 - **FLUX.2 Klein**: the 4B models (Base and distilled) are Apache 2.0. The 9B
   models are under the FLUX Non-Commercial License: non-commercial and
   non-production use only, and a shared LoRA is a derivative under it.
+- **Ideogram 4**: the Ideogram 4 Non-Commercial Model Agreement (in
+  `dainamo/engine/families/ideogram4/`). Non-commercial use only, and a LoRA is
+  a Model Derivative under it: share it under the same agreement, with its
+  attribution notice. Dainamo writes that notice into every Ideogram 4 LoRA's
+  metadata (`modelspec.license` and `license_notice`), so it travels with the
+  file; ComfyUI ignores both.
 - **FLUX 3 Image Klein**: the FLUX Kommunity License. Non-commercial use for
   everyone; a "Qualifying User" (you and your affiliates under US$5M in yearly
   revenue) may also sell the images, with content filtering or review and the

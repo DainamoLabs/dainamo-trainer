@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { go } from "../App";
 import {
   api, byFamily, fmtClock, fmtTime, q, type Dataset, type DatasetUpscale, type Family, type Gpu, type Job, type MediaItem, type Profile, type Settings,
   type SystemRam, type WhisperModel,
 } from "../api";
 import { CheckIssues, PairSummary, useDatasetCheck } from "../components/DatasetCheck";
+import { LayoutButton, isCaption, parseCaption } from "../components/LayoutEditor";
 import { PairsDialog } from "../components/Pairs";
 import { DuplicatesDialog } from "../components/Likeness";
 import { DatasetUpscaleModal, DatasetUpscaleTask } from "../components/Upscale";
@@ -95,8 +96,8 @@ function NewDataset({ onClose, onCreated }: { onClose: () => void; onCreated: (d
  * cancels. ``grid``: the grid view's two lines, and a boxed editor. While it's being edited, the page's polling
  * doesn't replace what's typed (a caption written meanwhile, say by Auto-Caption, is noted; saving keeps the typed
  * one). */
-function CaptionCell({ item, onSaved, grid }: {
-  item: MediaItem; onSaved: (c: string) => void; grid?: boolean;
+function CaptionCell({ item, onSaved, grid, layout }: {
+  item: MediaItem; onSaved: (c: string) => void; grid?: boolean; layout?: boolean;
 }) {
   const toast = useToast();
   const [editing, setEditing] = useState(false);
@@ -116,6 +117,19 @@ function CaptionCell({ item, onSaved, grid }: {
       toast(e.message, true);
     }
   };
+  // an Ideogram 4 JSON caption: its description shown, and its layout edited over the image
+  const structured = parseCaption(item.caption);
+  const saveLayout = async (text: string) => {
+    try {
+      await api.put("/api/caption", { path: item.path, caption: text });
+      onSaved(text);
+    } catch (e: any) {
+      toast(e.message, true);
+    }
+  };
+  const layoutButton = (layout || structured) && item.kind === "image" && !editing && (
+    <div className="cap-layout"><LayoutButton value={item.caption} onChange={saveLayout} image={`/api/media?path=${q(item.path)}`} title={`Layout of ${item.name}`} /></div>
+  );
   if (editing)
     return (
       <>
@@ -125,10 +139,16 @@ function CaptionCell({ item, onSaved, grid }: {
         {changed && <span className="help warn">This caption was rewritten while you typed. Saving keeps yours; Escape keeps the new one.</span>}
       </>
     );
+  const elements = structured?.compositional_deconstruction.elements || [];
   return (
-    <div className={(grid ? "file-cap" : "media-cap") + (item.caption ? "" : " none")} onClick={edit} title="Click to edit">
-      {item.caption || "No caption: click to write one"}
-    </div>
+    <>
+      <div className={(grid ? "file-cap" : "media-cap") + (item.caption ? "" : " none")} onClick={edit} title={structured ? "A JSON caption: click to edit it as text" : "Click to edit"}>
+        {structured ? <>{structured.high_level_description || structured.compositional_deconstruction.background || "JSON caption"}
+          <span className="faint"> · {elements.length} element{elements.length === 1 ? "" : "s"}, {elements.filter((e) => e.bbox).length} in boxes</span></>
+          : item.caption || "No caption: click to write one"}
+      </div>
+      {layoutButton}
+    </>
   );
 }
 
@@ -240,9 +260,9 @@ function PlayBar({ audio }: { audio: HTMLAudioElement }) {
 // a file's thumbnail, which the browser keeps a day: by its size too, so a file replaced by an upscaled one shows anew
 const thumbUrl = (it: MediaItem) => `/api/thumb?path=${q(it.path)}&v=${it.size ?? 0}`;
 
-function FileCard({ it, audio, song, onPlay, onOpen, onSaved, onDelete, sel }: {
+function FileCard({ it, audio, song, onPlay, onOpen, onSaved, onDelete, sel, layout }: {
   it: MediaItem; audio: HTMLAudioElement | null; song: boolean | null; onPlay: () => void; onOpen: () => void; onSaved: (c: string) => void;
-  onDelete?: () => void; sel?: Selection;
+  onDelete?: () => void; sel?: Selection; layout?: boolean;
 }) {
   const toast = useToast();
   const picked = !!sel?.picked.has(it.path);
@@ -262,7 +282,7 @@ function FileCard({ it, audio, song, onPlay, onOpen, onSaved, onDelete, sel }: {
       </div>
       <div className="file-body">
         <div className="file-name ellipsis" title={it.cut_from ? `${it.name}: cut from ${it.cut_from.source} at ${fmtClock(it.cut_from.start)}` : it.name}>{it.name}</div>
-        <CaptionCell item={it} onSaved={onSaved} grid />
+        <CaptionCell item={it} onSaved={onSaved} grid layout={layout} />
         <div className="file-foot">
           {it.caption ? <span className="file-state ok"><IconCheckCircle /> Captioned</span> : <span className="file-state none"><IconAlert /> No caption</span>}
           <span className="spacer" />
@@ -311,6 +331,8 @@ function DatasetDetail({ id, families }: { id: string; families: Family[] }) {
   const [ds, reloadDs] = usePoll<Dataset[]>("/api/datasets", 0);
   const d = ds?.find((x) => x.id === id);
   const [items, setItems] = useState<MediaItem[] | null>(null);
+  // the dataset has Ideogram 4 JSON captions: every image gets the layout editor, so ones without a caption can start one
+  const structured = useMemo(() => !!items?.some((i) => i.caption.startsWith("{") && isCaption(i.caption)), [items]);
   const [filter, setFilter] = useState<"all" | "missing">("all");
   const [search, setSearch] = useState("");
   const [layout, setLayoutState] = useState<Layout>(() => { try { return localStorage.getItem(LAYOUT) === "list" ? "list" : "grid"; } catch { return "grid"; } });
@@ -671,7 +693,8 @@ function DatasetDetail({ id, families }: { id: string; families: Family[] }) {
         <div className="file-grid">
           {paged.map((it) => (
             <FileCard key={it.path} it={it} audio={player.current} song={song?.path === it.path ? song.on : null} onPlay={() => play(it.path)} onOpen={() => open(it.path)}
-              onSaved={(c) => captionSaved(it.path, c)} onDelete={canDelete ? () => setDeleting([it.path]) : undefined} sel={canDelete ? sel : undefined} />
+              onSaved={(c) => captionSaved(it.path, c)} onDelete={canDelete ? () => setDeleting([it.path]) : undefined} sel={canDelete ? sel : undefined}
+              layout={structured} />
           ))}
         </div>
       ) : (
@@ -687,7 +710,7 @@ function DatasetDetail({ id, families }: { id: string; families: Family[] }) {
                   {sel.on ? <input type="checkbox" className="pick media-pick" checked={on} aria-label={`Select ${it.name}`} onClick={(e) => e.stopPropagation()} onChange={() => sel.toggle(it.path)} />
                     : !it.caption && <span className="nocap" title="No caption" />}
                 </div>
-                <CaptionCell item={it} onSaved={(c) => captionSaved(it.path, c)} />
+                <CaptionCell item={it} onSaved={(c) => captionSaved(it.path, c)} layout={structured} />
                 <div className="row small" style={{ padding: "0 10px 8px" }}>
                   <span className="faint ellipsis" title={it.cut_from ? `${it.name}: cut from ${it.cut_from.source} at ${fmtClock(it.cut_from.start)}` : it.name}>{it.name}</span>
                   <span className="spacer" />

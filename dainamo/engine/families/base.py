@@ -163,6 +163,9 @@ class FamilyInfo:
     # "noun" (one image: "source image"), "max", "variants" (the profile variants that train with them; None:
     # every one), "without" (what a file without one trains as), "help"}; None: it doesn't
     sources: dict[str, Any] | None = None
+    # the structured prompts and captions it was trained on, for which the web UI offers a layout editor ("ideogram4":
+    # Ideogram 4's JSON captions, ``families.ideogram4.caption``); "": plain text
+    caption_format: str = ""
 
     def to_json(self) -> dict:
         return {
@@ -180,6 +183,7 @@ class FamilyInfo:
             "streams_text_encoder": self.streams_text_encoder,
             "finetune": self.finetune,
             "sources": self.sources,
+            "caption_format": self.caption_format,
         }
 
 
@@ -236,6 +240,10 @@ class FamilyDriver:
     # key prefixes of the diffusion-model file that load with the text encoder instead (LTX's text
     # connectors): skipped when the diffusion model loads, and counted with the text encoder in the projection
     text_encoder_parts: tuple[str, ...] = ()
+    # (profile field, label) of further diffusion models that samples run beside the main one (Ideogram 4's
+    # unconditional model): every block streamed from system RAM, and kept loaded once a sample has loaded it. For the
+    # projection, which counts their blocks in RAM and their other weights, plus the blocks running, in VRAM
+    companion_models: tuple[tuple[str, str], ...] = ()
     # parts of a single-file checkpoint that load as the text encoder or VAE, for the projection:
     # {"text_encoder" | "vae": (key prefix, bytes per weight once loaded)}
     bundled: dict[str, tuple[str, int]] = {}
@@ -329,9 +337,11 @@ class FamilyDriver:
         image), in ``sequence_tokens``' units."""
         return (width // cls.bucket_divisibility) * (height // cls.bucket_divisibility)
 
-    def streamed_blocks(self, num_blocks: int) -> int:
-        # halves round up, as in the web UI (Python's round() would round them to even)
-        return max(0, min(num_blocks, math.floor(float(self.offload or 0) * num_blocks + 0.5)))
+    def streamed_blocks(self, num_blocks: int, offload: float | None = None) -> int:
+        """Blocks streamed at ``offload`` (0-1; default the job's). Halves round up, as in the web UI (Python's round()
+        would round them to even)."""
+        share = self.offload if offload is None else offload
+        return max(0, min(num_blocks, math.floor(float(share or 0) * num_blocks + 0.5)))
 
     def load_transformer(self, trainable: bool = False) -> nn.Module:
         """Load the diffusion model, keeping quantized layers quantized. With ``offload`` set, the
@@ -339,19 +349,26 @@ class FamilyDriver:
         everything else is read straight to the GPU, so the whole model never sits in RAM at once.
         ``trainable`` (a full finetune): quantized layers are expanded to bf16 instead, and the streamed blocks are
         trained as they stream (``offload.BlockSwapper``'s ``trainable``)."""
+        model, self.swapper = self.load_diffusion_file(self.profile["diffusion_model"], self.offload, trainable)
+        return model
+
+    def load_diffusion_file(self, path: str, offload: float, trainable: bool = False,
+                            what: str = "diffusion model") -> tuple[nn.Module, Any]:
+        """``load_transformer`` for the diffusion model at ``path`` with ``offload`` (0-1) of its blocks streamed:
+        (model, its BlockSwapper or None). A family with a second diffusion model (Ideogram 4's unconditional one)
+        loads it here too."""
         import gc
 
         from .. import comfy_io
         from ..fp8_linear import assert_materialized, materialize
         from ..offload import BlockSwapper
 
-        path = self.profile["diffusion_model"]
-        self.log(f"Loading diffusion model {path}")
+        self.log(f"Loading {what} {path}")
         prefix, shapes = transformer_shapes(path)
         model = self.build_transformer(shapes)
         blocks = model.get_submodule(self.block_list)
         n = len(blocks)
-        k = self.streamed_blocks(n)
+        k = self.streamed_blocks(n, offload)
         streamed = tuple(f"{self.block_list}.{i}." for i in range(n - k, n))
         opts = {"strip_prefix": prefix or None, "only_prefixed": bool(prefix),
                 "cast_to": lambda key: self.transformer_dtype_for(key) or self.dtype}
@@ -377,8 +394,7 @@ class FamilyDriver:
         else:
             self.log(f"  {n} blocks; " + (f"{n_quant} layers kept quantized ({', '.join(kinds)})" if n_quant
                                           else "bf16 weights"))
-        self.swapper = BlockSwapper(blocks, k, self.device, self.log, trainable=trainable) if k else None
-        return model
+        return model, BlockSwapper(blocks, k, self.device, self.log, trainable=trainable) if k else None
 
     def sample_timesteps(self, batch: int, latent_hw: tuple[int, int], settings: dict) -> torch.Tensor: ...
 

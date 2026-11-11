@@ -133,3 +133,34 @@ def test_a_style_without_its_own_settings_keeps_the_providers():
     (message,) = got[0]["messages"]  # one user message, its text first
     assert message["role"] == "user" and [c["type"] for c in message["content"]] == ["text", "image_url"]
     assert (got[0]["temperature"], got[0]["max_tokens"]) == (0.2, 300)
+
+
+def test_an_ideogram4_reply_becomes_a_json_caption_with_the_trigger(tmp_path, monkeypatch):
+    """The style's format reaches the captioner, which turns the reply's x-first boxes into Ideogram's y-first ones,
+    puts the trigger in the high-level description, and reports a reply that isn't a JSON caption."""
+    import time
+
+    from dainamo.engine.families.ideogram4 import caption
+    from dainamo.server import db
+
+    cfg = captioner.style_config(LLM, db.IDEOGRAM4_CAPTION_STYLE)
+    assert cfg["format"] == "ideogram4" and captioner.style_config(LLM, {"prompt": "x"})["format"] == ""
+    reply = json.dumps({"high_level_description": "A cat on a mat.", "compositional_deconstruction": {
+        "background": "A tiled floor.", "elements": [{"type": "obj", "bbox_2d": [100, 200, 600, 900], "desc": "A cat."},
+                                                     {"type": "text", "text": "MAT\nCO", "desc": "Small print."}]}})
+    for name in ("a.png", "b.png"):
+        Image.new("RGB", (32, 32)).save(tmp_path / name)
+    replies = {"a.png": "```json\n" + reply + "\n```", "b.png": "A cat on a mat."}
+    monkeypatch.setattr(captioner, "caption_file", lambda f, *a, **k: replies[f.rsplit("/", 1)[-1]])
+    job = captioner.CaptionJob({"path": str(tmp_path)}, cfg, overwrite=True, trigger="tok")
+    for _ in range(200):
+        if not job.running:
+            break
+        time.sleep(0.01)
+    written = (tmp_path / "a.txt").read_text(encoding="utf-8")
+    c = json.loads(written)
+    assert c["high_level_description"] == "tok, A cat on a mat."
+    assert c["compositional_deconstruction"]["elements"][0]["bbox"] == [200, 100, 900, 600]
+    assert c["compositional_deconstruction"]["elements"][1]["text"] == "MAT\nCO" and caption.problems(written) == []
+    assert not (tmp_path / "b.txt").exists() and "isn't a JSON caption" in job.errors[0]
+    assert captioner.finish_caption("A cat.", "") == "A cat."

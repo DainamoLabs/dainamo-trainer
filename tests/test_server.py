@@ -1519,8 +1519,14 @@ def test_caption_styles_are_validated(client):
     for bad in ({"temperature": 3}, {"temperature": "warm"}, {"max_tokens": 8}, {"max_tokens": 100_000}):
         r = client.put("/api/settings", json={"caption_styles": {"default": "c", "styles": [{**own, **bad}]}})
         assert r.status_code == 400 and ("caption provider's" in r.text or "a number" in r.text), bad
+    # a reply format: kept when it's one the captioner knows
+    r = client.put("/api/settings", json={"caption_styles": {"default": "c", "styles": [{**own, "format": "ideogram4"}]}})
+    assert r.json()["caption_styles"]["styles"][0]["format"] == "ideogram4"
+    r = client.put("/api/settings", json={"caption_styles": {"default": "c", "styles": [{**own, "format": "yaml"}]}})
+    assert r.status_code == 400 and "reply format" in r.text
     from dainamo.server import db
-    client.put("/api/settings", json={"caption_styles": db.DEFAULT_SETTINGS["caption_styles"]})
+    r = client.put("/api/settings", json={"caption_styles": db.DEFAULT_SETTINGS["caption_styles"]})
+    assert r.json()["caption_styles"] == db.DEFAULT_SETTINGS["caption_styles"]  # the defaults save as they are
 
 
 def test_auto_caption_uses_the_chosen_style_and_remembers_it(client, llm, tmp_path):
@@ -2237,3 +2243,18 @@ def test_work_beside_the_sandbox_takes_the_last_free_gpu(monkeypatch):
     assert "is training" in sbx.sandbox.check_gpu(2)
     with pytest.raises(ValueError):
         sbx.pick_gpu(5)
+
+
+def test_the_layout_editor_checks_an_ideogram4_caption(client):
+    families = {f["id"]: f for f in client.get("/api/system").json()["families"]}
+    assert families["ideogram4"]["caption_format"] == "ideogram4"
+    assert {f["caption_format"] for k, f in families.items() if k != "ideogram4"} == {""}
+    messy = '{"compositional_deconstruction":{"elements":[{"desc":"A cat","type":"obj","bbox":[900,10,100,500]}],' \
+            '"background":"A room"}}'
+    r = client.post("/api/captions/check", json={"text": messy}).json()
+    assert r["problems"] and r["tidy"] == ('{"compositional_deconstruction":{"background":"A room","elements":'
+                                           '[{"type":"obj","bbox":[100,10,900,500],"desc":"A cat"}]}}')
+    assert client.post("/api/captions/check", json={"text": r["tidy"]}).json()["problems"] == []
+    plain = client.post("/api/captions/check", json={"text": "A cat in a room"}).json()
+    assert plain["tidy"] is None and plain["problems"]
+    assert client.post("/api/captions/check", json={"text": "x", "format": "yaml"}).status_code == 400

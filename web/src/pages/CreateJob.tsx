@@ -3,6 +3,7 @@ import { go } from "../App";
 import { api, byFamily, type Dataset, type Family, type FamilySources, type Gpu, type JobDetail, type Profile, type SystemRam } from "../api";
 import { type CheckPairs, CheckIssues, PairSummary, useDatasetCheck } from "../components/DatasetCheck";
 import { EVAL_DEFAULTS, EvalSettings, evalCost } from "../components/EvalSettings";
+import { LayoutButton, isCaption } from "../components/LayoutEditor";
 import { LIKENESS_INFO } from "../components/Likeness";
 import { REFMOD_CONCEPTS, REFMOD_INFO, RefModAbout, RefModEncoding, refLatentFrames, type RefModEncodingValues } from "../components/MakeRefMod";
 import { PairsDialog } from "../components/Pairs";
@@ -1080,6 +1081,13 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
                           : isAudio ? `${triggers[0] || "ohwx"}, indie pop, upbeat, electric guitar, female vocals, English`
                           : `${triggers[0] || "ohwx"}, portrait photo in soft window light`} />
                     </label>
+                    {family?.caption_format === "ideogram4" && (
+                      <div className="layout-row">
+                        <LayoutButton value={c.prompt} onChange={(v) => setCard(i, { prompt: v })} title={`Sample prompt ${i + 1} layout`}
+                          size={[Number(c.width) || Number(s.sample_width) || 1024, Number(c.height) || Number(s.sample_height) || 1024]} />
+                        {!isCaption(c.prompt) && <span className="help">Ideogram 4 was trained on JSON captions: lay the prompt out like your captions{triggers[0] ? `, with ${triggers[0]} in its description` : ""}.</span>}
+                      </div>
+                    )}
                     {isAudio && (
                       <label className="field">
                         <span>Lyrics <span className="faint">· optional</span></span>

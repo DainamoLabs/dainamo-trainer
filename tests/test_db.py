@@ -108,7 +108,7 @@ def test_a_new_default_caption_style_joins_saved_ones_once(tmp_path):
     c.commit()
     db.migrate(c)
     styles = json.loads(c.execute("SELECT value FROM settings WHERE key='caption_styles'").fetchone()[0])
-    assert [st["id"] for st in styles["styles"]] == ["tags", "moss", "flux3"] and styles["default"] == "tags"
+    assert [st["id"] for st in styles["styles"]] == ["tags", "moss", "flux3", "ideogram4"] and styles["default"] == "tags"
     assert db.MOSS_CAPTION_STYLE in db.CAPTION_STYLES  # and new installs have it among the defaults
 
 
@@ -120,7 +120,8 @@ def test_the_flux3_style_joins_saved_styles_and_stays_deleted(tmp_path):
     c.commit()
     db.migrate(c)
     styles = json.loads(c.execute("SELECT value FROM settings WHERE key='caption_styles'").fetchone()[0])
-    assert styles["styles"] == [saved["styles"][0], db.FLUX3_CAPTION_STYLE] and styles["default"] == "mine"
+    assert styles["styles"] == [saved["styles"][0], db.FLUX3_CAPTION_STYLE, db.IDEOGRAM4_CAPTION_STYLE]
+    assert styles["default"] == "mine"
     assert db.FLUX3_CAPTION_STYLE in db.CAPTION_STYLES and db.DEFAULT_SETTINGS["caption_styles"]["default"] == "detailed"
     c.execute("UPDATE settings SET value=? WHERE key='caption_styles'", (json.dumps(saved),))  # deleted later
     c.commit()
@@ -154,3 +155,19 @@ def test_the_flux3_style_keeps_the_upsampler_rules_word_for_word():
     assert re.search(r"^Caption format: .*$", t2i, re.M)[0].replace(request_only, "") == caption_format
     assert end == "Output only the caption." and t2i.endswith(end)
     assert style["temperature"] == 0 and style["max_tokens"] == 1024  # the upsampler's greedy sampling, shorter
+
+
+def test_the_ideogram4_style_asks_for_the_trained_keys_and_x_first_boxes():
+    from dainamo.engine.families.ideogram4 import caption
+
+    style = db.IDEOGRAM4_CAPTION_STYLE
+    assert style in db.CAPTION_STYLES and style["format"] == "ideogram4"
+    system = style["system"]
+    order = [system.index(f'"{k}"') for k in caption.TOP_KEYS]
+    assert order == sorted(order)
+    # each style's keys, in the trained order
+    assert '{"aesthetics","lighting","photo","medium":"photograph","color_palette"}' in system
+    assert '{"aesthetics","lighting","medium","art_style","color_palette"}' in system
+    assert ",".join(f'"{k}"' for k in caption.STYLE_ART) in system
+    assert "[x_min, y_min, x_max, y_max]" in system and '"bbox_2d"' in system and '"bbox"' not in system
+    assert (style["temperature"], style["max_tokens"]) == (0, 2048)

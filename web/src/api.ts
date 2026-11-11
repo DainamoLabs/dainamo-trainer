@@ -26,6 +26,8 @@ export type Family = {
   finetune: Record<string, unknown> | null;
   // trains with per-file reference images (an edit's source images) from source datasets paired by file name
   sources: FamilySources | null;
+  // the structured prompts and captions it was trained on ("ideogram4": JSON captions, with a layout editor); "": text
+  caption_format: string;
 };
 
 // label: one source dataset ("Source dataset"); noun: one of its images ("source image"); variants: the profile
@@ -347,7 +349,10 @@ export type JobDetail = Job & {
 export type NotifyKind = "ntfy" | "discord" | "slack" | "json";
 /** A caption style: the prompt sent with each file, and optionally a system prompt and its own temperature and max
  *  tokens (left out: the caption provider's). */
-export type CaptionStyle = { id: string; name: string; prompt: string; system?: string; temperature?: number; max_tokens?: number };
+/** ``format`` "ideogram4": the reply is an Ideogram 4 JSON caption, checked and put in the trained form; left out: text. */
+export type CaptionStyle = {
+  id: string; name: string; prompt: string; system?: string; temperature?: number; max_tokens?: number; format?: "ideogram4";
+};
 export type Settings = {
   queue: { mode: "sequential" | "parallel_single" | "parallel_multi"; gpus: number[]; max_per_gpu: number };
   sandbox: { idle_minutes: number };

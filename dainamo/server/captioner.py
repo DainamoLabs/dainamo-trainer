@@ -142,10 +142,24 @@ def chat(llm: dict, client: httpx.Client, messages: list[dict], max_tokens: int,
 
 
 def style_config(captioner: dict, style: dict) -> dict:
-    """The caption provider's settings (Settings → captioner) with a caption style's prompt, and its system prompt,
-    temperature and max_tokens where it has its own."""
+    """The caption provider's settings (Settings → captioner) with a caption style's prompt and reply format, and its
+    system prompt, temperature and max_tokens where it has its own."""
     return {**captioner, "prompt": style["prompt"], "system": style.get("system") or "",
+            "format": style.get("format") or "",
             **{k: style[k] for k in ("temperature", "max_tokens") if style.get(k) is not None}}
+
+
+CAPTION_FORMATS = ("", "ideogram4")  # a caption style's reply: text, or an Ideogram 4 JSON caption
+
+
+def finish_caption(reply: str, fmt: str) -> str:
+    """The caption from the captioner's reply, in its style's format: an Ideogram 4 JSON caption is checked and put in
+    the form the model was trained on (ValueError when the reply isn't one)."""
+    if fmt == "ideogram4":
+        from ..engine.families.ideogram4.caption import to_caption
+
+        return to_caption(reply)
+    return reply
 
 
 def _ask(cfg: dict, client: httpx.Client, prompt: str, images: list[Image.Image], max_side: int = 1024) -> str:
@@ -312,7 +326,8 @@ class CaptionJob:
                         self.done += 1
                         continue
                     try:
-                        cap = apply_trigger(caption_file(f, cfg, client, self.span, heard.get(f)), self.trigger)
+                        reply = caption_file(f, cfg, client, self.span, heard.get(f))
+                        cap = apply_trigger(finish_caption(reply, cfg.get("format", "")), self.trigger)
                         if not self.overwrite and read_caption(f):  # or while the LLM wrote this one
                             self.done += 1
                             continue

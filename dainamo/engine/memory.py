@@ -64,6 +64,9 @@ PROCESS_RAM = 4 * GB
 # large part, are on the GPU at a time
 TEXT_LAYER = re.compile(r"(?:^|\.)(?:layers|blocks)\.\d+\.")
 TEXT_IN_FLIGHT = 2
+# a companion model's streamed blocks on the GPU at a time (``FamilyDriver.companion_models``): it only samples, so
+# the running block and the one fetched ahead
+COMPANION_IN_FLIGHT = 2
 # blocks' saved activations on the GPU at a time in low VRAM mode, where the rest wait in system RAM: one
 # being copied out while the next is made, in backward the one in use and the one fetched ahead, and the
 # first block's input (which needs no grad, so it stays)
@@ -438,7 +441,30 @@ def project(driver_cls, profile: dict, settings: dict, kind: str = "train") -> d
         phases.append({"id": "captions", "label": "Encoding captions" if kind == "train" else "Encoding the prompt",
                        "model": False, "model_ram": "streamed" if kind != "train" else None, "parts": parts,
                        "ram": ram})
+    _add_companions(driver_cls, profile, kind, phases, notes)
     return _projection(mem, phases, notes, resident, blocks, params, IN_FLIGHT_BLOCKS + (1 if finetune else 0))
+
+
+def _add_companions(driver_cls, profile: dict, kind: str, phases: list, notes: list) -> None:
+    """The family's companion models (``FamilyDriver.companion_models``) in the phases they're loaded in: from the
+    first sample on, so in training steps and decoding as well (and, in a Sandbox, while a new prompt encodes), with
+    their blocks in system RAM; while sampling, the blocks running are on the GPU too."""
+    for field, label in driver_cls.companion_models:
+        path = profile.get(field) or ""
+        if not path or not os.path.exists(path):
+            notes.append(f"The {label.lower()} isn't chosen or downloaded yet, so it isn't counted.")
+            continue
+        resident, blocks, _ = model_weights(driver_cls, path)
+        running = resident + COMPANION_IN_FLIGHT * max(blocks, default=0)
+        for ph in phases:
+            if ph["id"] in ("sampling", "generation"):
+                vram = running
+            elif ph["id"] in ("training", "decoding") or (kind != "train" and ph["id"] == "captions"):
+                vram = resident
+            else:  # before the first sample
+                continue
+            ph["parts"].append([label, vram / GB])
+            ph["ram"] = [*ph.get("ram", []), [label, sum(blocks) / GB]]
 
 
 def _projection(mem, phases, notes, resident, blocks, params, in_flight: int = IN_FLIGHT_BLOCKS) -> dict:

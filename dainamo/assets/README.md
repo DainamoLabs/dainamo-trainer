@@ -11,6 +11,7 @@ Image Klein's reference code.
 | Folder or file | Repo and commit | Files | License |
 | --- | --- | --- | --- |
 | `Qwen--Qwen3-VL-4B-Instruct/` | `Qwen/Qwen3-VL-4B-Instruct` @ `ebb281ec` | tokenizer, generation and model configs | Apache 2.0 (`LICENSE-Apache-2.0.txt`) |
+| `Qwen--Qwen3-VL-8B-Instruct/` | `Qwen/Qwen3-VL-8B-Instruct` @ `0c351dd0` | generation and model configs (Ideogram 4's text encoder); its tokenizer files are byte for byte Qwen3-VL-4B's, so it uses those | Apache 2.0 (`LICENSE-Apache-2.0.txt`) |
 | `Qwen--Qwen3-4B/` | `Qwen/Qwen3-4B` @ `1cfa9a72` | tokenizer, generation and model configs (FLUX.2 Klein 4B's text encoder) | Apache 2.0 (`LICENSE-Apache-2.0.txt`) |
 | `Qwen--Qwen3-8B/` | `Qwen/Qwen3-8B` @ `b968826d` | tokenizer, generation and model configs (FLUX.2 Klein 9B's text encoder); the tokenizer files are byte for byte Qwen3-4B's | Apache 2.0 (`LICENSE-Apache-2.0.txt`) |
 | `OpenMOSS-Team--MOSS-Image-SFT/` | `OpenMOSS-Team/MOSS-Image-SFT` @ `2c795443` | `tokenizer/` (Qwen3.5 tokenizer and chat template), `text_encoder/config.json` | Apache 2.0 (`LICENSE-Apache-2.0.txt`) |
