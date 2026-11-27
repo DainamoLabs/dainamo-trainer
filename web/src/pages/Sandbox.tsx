@@ -1140,7 +1140,7 @@ export default function Sandbox({ families, workflows, gpus, ram }: {
                     <select value={gpu ?? ""} onChange={(e) => setForm({ gpu: Number(e.target.value) })}>
                       {gpus.map((g) => <option key={g.index} value={g.index} disabled={training.has(g.index)}>GPU {g.index}{training.has(g.index) ? " · training" : ""}</option>)}
                     </select>
-                    <span className="help">The Sandbox holds this GPU; training uses the others until you release it.</span>
+                    <span className="help">The Sandbox holds this GPU; training uses the others until you release it. On the only GPU the queue uses, a queued job makes it unload.</span>
                   </label>
                 )}
                 <OffloadControl proj={vram} value={offload} onChange={(n) => setForm({ offload: n })} gpu={gpuTarget(gpus, gpu)} compact ram={ram}

@@ -83,7 +83,8 @@ Models stay loaded between generations. With two or more GPUs, the Sandbox holds
 the GPU it runs on, and the queue uses the others until you release it or it's
 idle for the time set in Settings. With one GPU, it runs only while no job is
 running or queued, and a job ready to start makes it unload after the current
-generation.
+generation. So does a queued job when the Sandbox is on the only GPU the queue
+uses (Settings → Queue → GPUs to use).
 
 It has the same layer offloading slider and Low VRAM switch as New job
 ([Memory](memory.md)), under Advanced settings.

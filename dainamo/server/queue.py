@@ -239,11 +239,12 @@ class Scheduler:
         q = db.get_settings()["queue"]
         mode = q.get("mode", "sequential")
         gpus = [int(g) for g in q.get("gpus", [0])] or [0]
-        # with 2+ GPUs a running Sandbox holds its GPU; training uses the others meanwhile
+        # with 2+ GPUs a running Sandbox holds its GPU; training uses the others meanwhile. When it holds the only
+        # GPU the queue may use, training comes first, as with one GPU: the Sandbox unloads after its generation
         reserved = sbx.sandbox.reserved_gpu()
+        if all(g == reserved for g in gpus):
+            reserved = None
         gpus = [g for g in gpus if g != reserved]
-        if not gpus:
-            return
         per_gpu = 1 if mode == "sequential" else max(1, int(q.get("max_per_gpu", 1)))
         usable = gpus if mode == "parallel_multi" else gpus[:1]
         total_cap = 1 if mode == "sequential" else per_gpu * len(usable)
@@ -270,7 +271,7 @@ class Scheduler:
             gpu = next((g for g in candidates if load.get(g, 0) < per_gpu), None)
             if gpu is None:  # pinned to a GPU that's busy or reserved: the next job in line goes first
                 continue
-            if sbx.sandbox.occupies(gpu):  # one GPU: training comes first, the Sandbox unloads
+            if sbx.sandbox.occupies(gpu):  # it's the Sandbox's (one GPU, or the queue's only): it unloads first
                 sbx.sandbox.yield_gpu()
                 break
             if llama.occupies(gpu):  # so does llama-server, once the Auto-Caption using it is done

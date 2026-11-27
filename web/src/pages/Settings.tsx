@@ -320,7 +320,7 @@ export default function SettingsPage({ gpus, auth, onSignOut }: { gpus: Gpu[]; a
           </label>
           <div className="help" style={{ alignSelf: "center" }}>
             {gpus.length >= 2
-              ? "With two or more GPUs, the Sandbox holds the GPU it runs on and training uses the others until it's released."
+              ? "With two or more GPUs, the Sandbox holds the GPU it runs on and training uses the others until it's released. On the only GPU the queue uses, a queued job makes it unload, as with one GPU."
               : "With one GPU, the Sandbox runs only while no training job is running or queued; a job that's ready to start makes it unload."}
           </div>
         </div>

@@ -118,6 +118,25 @@ def test_two_gpus_the_queue_skips_the_reserved_gpu(client, monkeypatch, clean_jo
     assert spawned == []  # a job pinned to the reserved GPU waits for the release
 
 
+def test_two_gpus_the_sandbox_makes_way_on_the_queues_only_gpu(client, monkeypatch, clean_jobs):
+    """With the queue limited to the GPU the Sandbox holds, a queued job doesn't wait for it to go idle: it
+    unloads after its generation, as with one GPU."""
+    monkeypatch.setattr(sbx, "gpu_count", lambda: 2)
+    monkeypatch.setattr(sbx.sandbox, "proc", FakeProc())
+    monkeypatch.setattr(sbx.sandbox, "gpu", 0)
+    yielded, spawned = [], []
+    monkeypatch.setattr(sbx.sandbox, "yield_gpu", lambda: yielded.append(True))
+    monkeypatch.setattr(qmod.scheduler, "_spawn", lambda job, gpu: spawned.append(gpu))
+    monkeypatch.setattr(db, "get_settings", lambda: {"queue": {"mode": "sequential", "gpus": [0], "max_per_gpu": 1}})
+    _queue_job()
+    qmod.scheduler._launch()
+    assert yielded and not spawned
+    monkeypatch.setattr(sbx.sandbox, "gpu", 1)  # on a GPU the queue doesn't use, it stays
+    yielded.clear()
+    qmod.scheduler._launch()
+    assert spawned == [0] and not yielded
+
+
 def test_one_gpu_training_comes_first(client, monkeypatch, clean_jobs):
     monkeypatch.setattr(sbx, "gpu_count", lambda: 1)
     monkeypatch.setattr(sbx.sandbox, "proc", FakeProc())
