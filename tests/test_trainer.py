@@ -399,3 +399,56 @@ def test_the_last_step_is_sampled_when_its_on_the_schedule_or_sample_at_end_is_o
                      "likeness_enabled": False, "sample_prompts": [{"prompt": "a photo"}]}}))
     assert trainer_mod.Trainer(str(job_dir)).run() == "completed"
     assert [s["step"] for s in json.loads((job_dir / "status.json").read_text())["samples"]] == sampled
+
+
+class PreviewFamily(SamplingFamily):
+    """The sampling family with a preview model: a TinyModel with other weights, which samples render on."""
+    preview_field = "preview_model"
+    loaded = []  # the training model, then each preview model loaded
+    renders = []  # per sample: (rendered on the preview model, its LoRA matching the training one, the training model in RAM)
+
+    def load_transformer(self):
+        model = super().load_transformer()
+        PreviewFamily.loaded.append(model)
+        return model
+
+    def load_preview_model(self):
+        torch.manual_seed(7)
+        model = TinyModel().to(self.device).requires_grad_(False)
+        PreviewFamily.loaded.append(model)
+        return model, None
+
+    def sample(self, model, *args, **kwargs):
+        training, preview = PreviewFamily.loaded[0], PreviewFamily.loaded[-1]
+        lora = lambda m: [p.detach().cpu() for n, p in m.named_parameters() if "lora_" in n]
+        PreviewFamily.renders.append((model is preview and model is not training,
+                                      all(torch.equal(a, b) for a, b in zip(lora(model), lora(training))),
+                                      training.blocks[0].base.weight.device.type == "cpu"))
+        return super().sample(model, *args, **kwargs)
+
+
+def test_samples_render_on_the_preview_model_with_the_loras_weights_of_the_step(tmp_path, monkeypatch):
+    """A profile with a preview model renders every sample on it, with the LoRA's weights as they are then (the EMA's,
+    with EMA on), while the training model waits in RAM; the preview model loads once and waits in RAM between
+    samples. With Muon, as it happens."""
+    monkeypatch.setattr(trainer_mod, "get_family", lambda name: PreviewFamily)
+    PreviewFamily.loaded, PreviewFamily.renders = [], []
+    _images(str(tmp_path / "train"), [(200, 30, 30), (190, 40, 20)])
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    (job_dir / "job.json").write_text(json.dumps({
+        "name": "t", "family": "tiny", "profile": {"preview_model": "sft.safetensors"},
+        "datasets": [{"path": str(tmp_path / "train"), "trigger": "", "repeats": 1, "resolution": 64}],
+        "settings": {"steps": 6, "rank": 2, "alpha": 2, "resolution": 64, "seed": 1, "optimizer": "muon",
+                     "learning_rate": 0.01, "save_every": 0, "sample_every": 3, "sample_at_start": True,
+                     "ema_enabled": True, "ema_decay": 0.9, "sample_steps": 2, "sample_width": 64,
+                     "sample_height": 64, "likeness_enabled": False, "sample_prompts": [{"prompt": "a photo"}]}}))
+    t = trainer_mod.Trainer(str(job_dir))
+    assert t.run() == "completed"
+    assert len(PreviewFamily.loaded) == 2  # the training model, and the preview model once
+    assert [s["step"] for s in json.loads((job_dir / "status.json").read_text())["samples"]] == [0, 3, 6]
+    assert PreviewFamily.renders == [(True, True, True)] * 3
+    training, preview = PreviewFamily.loaded
+    assert training.blocks[0].base.weight.is_cuda  # back for training after each round
+    assert not preview.blocks[0].base.weight.is_cuda and t.preview_parked  # waiting in RAM
+    assert not torch.equal(training.blocks[0].base.weight.cpu(), preview.blocks[0].base.weight)  # (two models)

@@ -402,3 +402,38 @@ def test_ram_per_phase_counts_streamed_blocks_and_parked_parts(tmp_path):
     held = sum(v for _, v in phases["decoding"]["ram"])
     assert held > 0
     assert memory.ram_totals(p, 0)["decoding"] == pytest.approx(base + p["model_gb"] + held)
+
+
+def test_a_preview_model_is_counted_in_ram_and_takes_the_diffusion_models_place_while_sampling(tmp_path):
+    """MOSS-Image with SFT as the preview model: in RAM while training, the diffusion model in RAM in its place while
+    samples render (its VRAM then only what it has beyond the diffusion model, and its copy of the LoRA)."""
+    from conftest import header_only_safetensors
+    from dainamo.engine.families.moss_image.driver import MossImageDriver
+
+    def dit(name, dtype):
+        t = {f"layers.{i}.proj.{m}.weight": (dtype, s) for i in range(42) for m, s in
+             (("qkv", (9216, 3072)), ("o", (3072, 3072)), ("ffn_up_gate", (16384, 3072)), ("ffn_down", (3072, 8192)))}
+        t["text_embedder.proj.weight"] = ("BF16", (3072, 4096))
+        header_only_safetensors(str(tmp_path / name), t)
+        return str(tmp_path / name)
+
+    base, sft, sft_bf16 = dit("base.safetensors", "I8"), dit("sft.safetensors", "I8"), dit("sft16.safetensors", "BF16")
+    settings = {"rank": 32, "resolution": 1024, "optimizer": "muon"}
+    alone = memory.project(MossImageDriver, {"diffusion_model": base}, settings)
+    beside = memory.project(MossImageDriver, {"diffusion_model": base, "preview_model": sft}, settings)
+    same = memory.project(MossImageDriver, {"diffusion_model": base, "preview_model": base}, settings)
+    assert same["phases"] == alone["phases"]
+    phases = {ph["id"]: ph for ph in beside["phases"]}
+    model_gb = beside["model_gb"]
+    assert dict(phases["training"]["ram"])["Preview model"] == pytest.approx(model_gb)
+    assert dict(phases["sampling"]["ram"])["Diffusion model, while samples render"] == pytest.approx(model_gb)
+    parts = dict(phases["sampling"]["parts"])
+    assert parts["Preview model, beyond the diffusion model"] == 0
+    assert parts["Preview model's LoRA"] == pytest.approx(dict(phases["training"]["parts"])["LoRA"] / 2)
+    bigger = {ph["id"]: ph for ph in memory.project(MossImageDriver, {"diffusion_model": base,
+                                                                      "preview_model": sft_bf16}, settings)["phases"]}
+    assert dict(bigger["sampling"]["parts"])["Preview model, beyond the diffusion model"] > 4  # bf16 over int8
+    # a finetune's samples render on the model it trains
+    ft = memory.project(MossImageDriver, {"diffusion_model": base, "preview_model": sft},
+                        {**settings, "finetune_enabled": True, "optimizer": "adafactor"})
+    assert not any("Preview" in name for ph in ft["phases"] for name, _ in ph["parts"] + ph.get("ram", []))

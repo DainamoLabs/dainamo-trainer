@@ -52,7 +52,7 @@ from .hf_assets import resolve_path
 from .lora import LoRANetwork
 from .media import save_media
 from .memory import decode_bytes
-from .offload import ActivationOffload, make_room, park_optimizer, unpark
+from .offload import ActivationOffload, make_room, park, park_optimizer, unpark
 from .slider import Slider, slider_loss
 
 
@@ -101,6 +101,10 @@ class Trainer:
         self.device = torch.device("cuda")
         self.text_files: dict[str, str] = {}
         self.opt = None  # the optimizer, once training has one
+        # the profile's preview model, its LoRA and BlockSwapper, once a sample has loaded it (``preview_target``), and
+        # what puts it back on the GPU (``offload.unpark``) while it waits in system RAM between samples
+        self.preview = None
+        self.preview_parked: list = []
         self.ema: EMA | None = None  # the average of the LoRA's weights, with ema_enabled
         for sub in ("samples", "output", "state"):
             os.makedirs(os.path.join(job_dir, sub), exist_ok=True)
@@ -313,6 +317,9 @@ class Trainer:
         if name == "prodigy":
             from prodigyopt import Prodigy
             return Prodigy(params, lr=lr, weight_decay=wd)
+        if name == "muon":
+            from .muon import Muon
+            return Muon(params, lr=lr, weight_decay=wd)
         return torch.optim.AdamW(params, lr=lr, weight_decay=wd)
 
     def make_scheduler(self, opt):
@@ -487,9 +494,38 @@ class Trainer:
         return specs
 
     @torch.no_grad()
-    def render_media(self, model, network, specs: list[dict]) -> list:
+    def uses_preview(self) -> bool:
+        """Whether samples render on the profile's preview model (``FamilyDriver.preview_field``): it has one, and the
+        job trains an adapter (a finetune's samples show the model it trains)."""
+        return bool(self.driver.preview_model_path()) and not self.finetune
+
+    def preview_target(self, network) -> tuple:
+        """The preview model on the GPU, with a LoRA holding ``network``'s weights as they are now (the EMA's, inside
+        ``ema_applied``): loaded the first time, else brought back from system RAM. -> (model, LoRA, BlockSwapper)."""
+        d, s = self.driver, self.s
+        if self.preview is None:
+            model, swapper = d.load_preview_model()
+            net = LoRANetwork(model, d.lora_targets, int(s["rank"]), float(s["alpha"]), kind=network.kind,
+                              factor=network.factor)
+            net.to(self.device, torch.float32)
+            self.preview = (model, net, swapper)
+            self.log("  samples render on the preview model, with the LoRA as it is at each sample; the diffusion "
+                     "model waits in system RAM while they do")
+        else:
+            unpark(self.preview_parked)
+            self.preview_parked = []
+        try:
+            self.preview[1].copy_from(network)
+        except ValueError as e:
+            raise RuntimeError(f"The preview model doesn't take this job's LoRA ({e}): it must be the same model as "
+                               "the diffusion model, e.g. MOSS-Image SFT beside Base") from None
+        return self.preview
+
+    def render_media(self, model, network, specs: list[dict], preview: bool = False) -> list:
         """Render specs with the profile's sampler: PIL images, or video dicts for video families. The
         training adapter is off (it's training-only) and the model is put back in its previous mode.
+        ``preview``: on the profile's preview model when it has one (``uses_preview``), with the LoRA's weights copied
+        to it; the diffusion model (and the LoRA) wait in system RAM until the samples have decoded.
 
         The VAE is loaded only to decode (or from the start, to encode conditioning images). In low VRAM
         mode the optimizer state waits in system RAM meanwhile, and so do the diffusion model and LoRA while
@@ -504,24 +540,31 @@ class Trainer:
         negative = self.text_emb(self.negative_prompt)
         lats = []
         conditioned = any(sp.get("images") for sp in specs)
+        on_preview = preview and self.uses_preview()
         parked = park_optimizer(self.opt) if d.low_vram and self.opt is not None else []
         try:
+            renders, net = model, network
+            if on_preview:
+                parked += park([model], d.swapper)
+                renders, net, _ = self.preview_target(network)
             if conditioned:  # conditioning images are VAE-encoded inside the sampler
                 d.load_vae()
             try:
                 for sp in specs:
-                    network.set_multiplier(sp["lora_scale"])
+                    net.set_multiplier(sp["lora_scale"])
                     cond = self.text_emb(sp.get("cond_key") or sp["prompt"])
                     # each step rewrites the status file (at most once a second): a job asked to stop while it
                     # renders shows the queue it's still working, so isn't killed before it saves
-                    lats.append(d.sample(model, cond, negative, sp["width"], sp["height"], steps, cfg,
+                    lats.append(d.sample(renders, cond, negative, sp["width"], sp["height"], steps, cfg,
                                          sp["seed"], frames=sp.get("frames", 1), images=sp.get("images"),
                                          callback=lambda *_: self.write_status()))
             finally:
-                network.set_multiplier(1.0)
+                net.set_multiplier(1.0)
                 network.set_assistants_enabled(True)
                 model.train(was_training)
-            if d.low_vram:
+                if on_preview and self.preview is not None and not self.preview_parked:
+                    self.preview_parked = park([self.preview[0]], self.preview[2])
+            if d.low_vram and not on_preview:  # (with a preview model, both models are in system RAM by now)
                 need = max(decode_bytes(d, sp["width"], sp["height"], sp.get("frames", 1), loaded=conditioned)
                            for sp in specs)
                 moved = make_room(need, [model], d.swapper)
@@ -548,7 +591,7 @@ class Trainer:
                 else "clip(s)" if any(sp["frames"] > 1 for sp in specs) else "image(s)")
         self.phase("sampling", f"Sampling {len(specs)} {what} at step {step}")
         made = []
-        for i, (sp, media) in enumerate(zip(specs, self.render_media(model, network, specs))):
+        for i, (sp, media) in enumerate(zip(specs, self.render_media(model, network, specs, preview=True))):
             saved = self.save_media(media, f"step{step:06d}_{i}")
             entry = {k: v for k, v in sp.items() if k != "cond_key"}
             if self.likeness:
@@ -616,7 +659,7 @@ class Trainer:
         network.load(os.path.join(self.job_dir, "output", rec["file"]))
         try:
             grid = [dict(sp, lora_scale=st) for st in strengths for sp in specs]
-            media = self.render_media(model, network, grid)
+            media = self.render_media(model, network, grid, preview=True)
         finally:
             network.load_state_dict(final)  # the resume state must hold the final weights
         out = []
@@ -879,7 +922,8 @@ class Trainer:
             return
         self.likeness = similarity.LikenessMeter(
             self.device, os.path.join(self.job_dir, "state", "likeness.pt"),
-            lambda spec: self.render_media(model, network, [spec])[0], self.log,
+            # the floor (the card without the LoRA) on the model the samples render on
+            lambda spec: self.render_media(model, network, [spec], preview=True)[0], self.log,
             can_render_base=not self.finetune)
         self.likeness.setup([it.path for it in items])
 
@@ -1163,6 +1207,8 @@ class Trainer:
             else:
                 model.gradient_checkpointing = True
         network = self.make_full(driver, model) if self.finetune else self.make_network(driver, model)
+        if self.finetune and driver.preview_model_path():
+            self.log("Note: a finetune's samples render on the model it trains, not the profile's preview model")
 
         params = list(network.parameters())
         for p in params:

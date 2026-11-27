@@ -84,6 +84,28 @@ noisiest ones little too. **Cosine map** is SD3's weighting, a gentler lean
 toward the middle levels. A slider learns from its prompts, with its own loss:
 of these settings, it has EMA weights and the noise range.
 
+### Clean-end share
+
+**Clean-end share** (MOSS-Image, on its pretraining schedule) is the percent of
+steps drawn at noise below 0.5, where faces and fine detail are learned. The
+schedule's own puts about 11% there and the rest on layout and composition; a
+share moves the curve's centre to give that many, keeping its shape, so the
+steps still cover every noise level. 0 keeps the schedule's own. A likeness
+LoRA may learn faster at 30–40%; a style may not need it. The log says where
+the curve moved to. The noise range then narrows the curve as it does any
+other.
+
+### Optimizers
+
+**AdamW 8-bit** is the usual choice. **AdamW** keeps its state in full
+precision; **Adafactor** keeps less; **Prodigy** finds its own learning rate
+(set Learning rate to 1). **Muon** orthogonalises each layer's update, so it
+moves every direction of the layer evenly, with 4 bytes of state a weight. Its
+steps are sized like AdamW's once AdamW has settled, so AdamW's learning rate is
+the place to start; early in a run it moves more slowly than AdamW at the same
+rate. MOSS-Image was pretrained with Muon. A finetune uses Adafactor or AdamW
+8-bit.
+
 ## Queue
 
 New jobs sit under **Ready to start** until you start them; a started job goes

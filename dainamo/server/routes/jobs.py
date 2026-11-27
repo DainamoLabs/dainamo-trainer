@@ -157,7 +157,7 @@ def _job_config(body: JobIn, old: dict | None = None) -> dict:
     Family = get_family(prof["family"])
     audio = "audio" in Family.info.media
     settings = check_settings({**_defaults(Family.info, body.settings, old), **body.settings},
-                              Family.bucket_divisibility, audio)
+                              Family.bucket_divisibility, audio, Family.info.clean_share_modes)
     if settings["slider_enabled"] and not Family.info.sliders:
         raise HTTPException(400, f"{Family.info.label} can't train sliders yet")
     if settings["refmod_enabled"] and not Family.info.refmods:
@@ -295,7 +295,8 @@ def _restart_reason(key: str) -> str | None:
 # renders. (The strength sweep and bleed limit only apply to the scores at the end, so they can change; so can EMA,
 # since each checkpoint is scored with the weights it saves, and the loss weighting, which validation leaves out.)
 PICKER_INPUTS = ("val_dataset", "val_holdout", "val_timesteps", "seed", "resolution", "num_frames", "auto_frames",
-                 "clip_seconds", "timestep_sampling", "timestep_min", "timestep_max", "masked_loss", "mask_min_weight")
+                 "clip_seconds", "timestep_sampling", "clean_share", "timestep_min", "timestep_max", "masked_loss",
+                 "mask_min_weight")
 BLEED_INPUTS = ("bleed_prompts", "bleed_width", "bleed_height", "bleed_seed")
 
 

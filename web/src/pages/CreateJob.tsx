@@ -16,7 +16,7 @@ type S = Record<string, any>;
 const BASE_SETTINGS: S = {
   resolution: 1024, rank: 32, alpha: 32, dropout: 0, learning_rate: 1e-4, optimizer: "adamw8bit",
   lr_scheduler: "constant", warmup_steps: 0, steps: 2000, batch_size: 1, grad_accum: 1, max_grad_norm: 1,
-  timestep_sampling: "shift", caption_dropout: 0.05, flip: false, seed: 42, weight_decay: 0,
+  timestep_sampling: "shift", clean_share: 0, caption_dropout: 0.05, flip: false, seed: 42, weight_decay: 0,
   save_every: 250, keep_last: 4, sample_every: 250, sample_prompts: [], sample_width: 1024, sample_height: 1024,
   sample_seed: 42, sample_at_start: true, sample_at_end: true, likeness_enabled: true, gradient_checkpointing: true,
   keep_alpha: true, offload: 0,
@@ -86,7 +86,7 @@ const INFO = {
   flip: "Also trains on a mirrored copy of each file, doubling the items. Leave it off for text, logos or subjects that aren't symmetrical.",
   swap: "Also trains on each song with its left and right channels swapped, doubling the items.",
   learningRate: "How big each update to the LoRA is. Too high and it overcooks (harsh, distorted samples) or falls apart; too low and it barely learns. The model's default is a good start.",
-  optimizer: "How each update is worked out. AdamW 8-bit is the usual choice; AdamW keeps its state in full precision and uses more memory; Adafactor uses less; Prodigy finds its own learning rate, so set Learning rate to 1.",
+  optimizer: "How each update is worked out. AdamW 8-bit is the usual choice; AdamW keeps its state in full precision and uses more memory; Adafactor uses less; Prodigy finds its own learning rate, so set Learning rate to 1. Muon evens out each update across a layer's directions; its steps are sized like AdamW's, so AdamW's learning rate is a starting point. MOSS-Image was pretrained with it.",
   rank: "How many weights the LoRA has in each layer. Higher can learn finer detail, but makes a bigger file, uses a little more VRAM and overfits small datasets sooner. 16–32 suits most characters and styles.",
   alpha: "Scales the LoRA's effect by alpha ÷ rank: alpha equal to rank is a scale of 1, half of it halves the effective learning rate. If you change rank, change alpha with it to keep the same behaviour.",
   schedule: "How the learning rate changes over the steps. Constant keeps it the same; Cosine and Linear decay lower it to 0 by the last step, which settles the final checkpoints.",
@@ -108,6 +108,7 @@ const INFO = {
   maskWeight: "How much the loss counts where a mask is black. 0 ignores those parts entirely; a little (0.1) keeps the LoRA from drifting there.",
   ema: "Saves, samples and evaluations use an average of recent weights, which is steadier than any single step; training itself carries on from the live weights.",
   emaDecay: "How slowly the average follows training: 0.99 averages about the last 100 steps, 0.999 about the last 1000. Higher is smoother but lags further behind.",
+  cleanShare: "The share of training steps on nearly clean images (noise below 0.5), where faces and fine detail are learned. The model's own schedule puts about 11% there and the rest on layout and composition; a likeness LoRA may learn faster at 30–40%. 0 keeps the model's own.",
   noiseRange: "The noise levels training steps are drawn from: 0 is the clean image, 1 is pure noise. Narrowing it focuses training: e.g. 0.3 to 1 for composition and style, 0 to 0.5 for detail.",
   lossWeighting: "How much each step's loss counts by its noise level. Min-SNR caps how much low-noise steps count, and counts the noisiest ones little too; the cosine map is SD3's weighting, a gentler lean toward the middle levels. None counts every step the same.",
   minSnrGamma: "Min-SNR's cap: lower counts the low-noise steps less. 5 is the usual value.",
@@ -571,6 +572,8 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
     : refmod && Math.trunc(Number(s.refmod_grid)) % 2 ? "Make the RefMod's grid an even number to continue."
     : finetune && Number(s.offload) > 0 && !s.gradient_checkpointing ? "Turn on gradient checkpointing, or offload 0%, to continue."
     : !refmod && Number(s.timestep_min) >= Number(s.timestep_max) ? "Noise range min must be below max: change one to continue."
+    : !refmod && family?.clean_share_modes?.includes(s.timestep_sampling) && Number(s.clean_share) !== 0
+      && !(Number(s.clean_share) >= 1 && Number(s.clean_share) <= 99) ? "Set the clean-end share to 1–99%, or 0, to continue."
     : !refmod && !slider && s.loss_weighting === "min_snr" && !(Number(s.min_snr_gamma) > 0) ? "Set Min-SNR gamma above 0 to continue."
     : ema && !(Number(s.ema_decay) >= 0.9 && Number(s.ema_decay) <= 0.9999) ? "Set EMA decay between 0.9 and 0.9999 to continue."
     : !refmod && !slider && !finetune && s.picker_enabled && s.sweep_enabled && !strengthsOk(s.sweep_strengths, 8)
@@ -929,7 +932,7 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
                 <Sel label="Optimizer" info={INFO.finetuneOptimizer} v={finetuneOptimizer}
                   on={set("optimizer")} opts={FINETUNE_OPTIMIZERS} />
               ) : (
-                <Sel label="Optimizer" info={INFO.optimizer} v={s.optimizer} on={set("optimizer")} opts={[["adamw8bit", "AdamW 8-bit"], ["adamw", "AdamW"], ["adafactor", "Adafactor"], ["prodigy", "Prodigy (set LR to 1)"]]} />
+                <Sel label="Optimizer" info={INFO.optimizer} v={s.optimizer} on={set("optimizer")} opts={[["adamw8bit", "AdamW 8-bit"], ["adamw", "AdamW"], ["adafactor", "Adafactor"], ["prodigy", "Prodigy (set LR to 1)"], ["muon", "Muon"]]} />
               )}
               {finetune ? null : lokr ? (
                 <Sel label="LoKr factor" v={String(s.lokr_factor)} on={(v) => set("lokr_factor")(Number(v))}
@@ -981,6 +984,10 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
               <div className="grid cols-3" style={{ marginTop: 14 }}>
                 {!finetune && <Num label="Gradient accumulation" info={INFO.gradAccum} v={s.grad_accum} on={set("grad_accum")} min={1} />}
                 <Sel label="Timestep sampling" info={INFO.timesteps} v={s.timestep_sampling} on={set("timestep_sampling")} opts={family?.timestep_modes || [["shift", "Resolution shift"]]} />
+                {family?.clean_share_modes?.includes(s.timestep_sampling) && (
+                  <Num label="Clean-end share (%)" info={INFO.cleanShare} v={s.clean_share} on={set("clean_share")} step={1} min={0} max={99}
+                    help={Number(s.clean_share) ? undefined : "0: the schedule's own, about 11%."} />
+                )}
                 {!finetune && <>
                   <Num label="LoRA dropout" info={INFO.dropout} v={s.dropout} on={set("dropout")} step={0.01} min={0} max={0.9} />
                   <Num label="Max grad norm" info={INFO.maxGradNorm} v={s.max_grad_norm} on={set("max_grad_norm")} step={0.1} min={0} />

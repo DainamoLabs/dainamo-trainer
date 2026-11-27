@@ -143,3 +143,111 @@ def test_lora_on_fused_qkv_and_comfy_hints_skipped(tmp_path):
     assert all(p.grad is not None and p.grad.abs().sum() > 0 for p in net.parameters())
     keys = net.state_dict()
     assert "diffusion_model.layers.0.proj.qkv.lora_A.weight" in keys
+
+
+# --- the clean-end share ---------------------------------------------------------------------------------------------
+
+def test_the_report_schedule_puts_about_11_percent_at_the_clean_end():
+    from dainamo.engine.families.moss_image.driver import clean_share
+    assert clean_share() == pytest.approx(0.111, abs=1e-3)
+
+
+@pytest.mark.parametrize("percent", [1, 11, 40, 75, 99])
+def test_a_clean_end_share_moves_the_curve_to_that_share(percent):
+    """The share below sigma 0.5, measured on the grid sigmas drawn, is the one asked for."""
+    from dainamo.engine.families.moss_image.driver import clean_share, mu_for_clean_share
+    mu = mu_for_clean_share(percent)
+    assert clean_share(mu) == pytest.approx(percent / 100, abs=1e-9)
+    s = pretrain_sigmas(400_000, torch.Generator().manual_seed(percent), mu)
+    assert (s < 0.5).double().mean().item() == pytest.approx(percent / 100, abs=3e-3)
+    assert s.min() >= 1 / T_TRAIN and s.max() <= 1  # still on the 1000-step grid
+    assert torch.allclose(s * T_TRAIN, torch.round(s * T_TRAIN).double())
+
+
+def test_a_clean_end_share_out_of_reach_is_refused():
+    from dainamo.engine.families.moss_image.driver import mu_for_clean_share
+    for percent in (0.1, 99.9):
+        with pytest.raises(ValueError, match="out of reach"):
+            mu_for_clean_share(percent)
+
+
+def test_the_driver_draws_at_the_jobs_clean_end_share_and_logs_it_once():
+    from dainamo.engine.families.moss_image.driver import MossImageDriver
+    logged = []
+    d = MossImageDriver({}, torch.device("cpu"), logged.append)
+    torch.manual_seed(0)
+    own = d.sample_timesteps(200_000, (64, 64), {"timestep_sampling": "pretrain"})
+    assert (own < 0.5).float().mean().item() == pytest.approx(0.111, abs=4e-3) and not logged
+    for _ in range(3):
+        moved = d.sample_timesteps(200_000, (64, 64), {"timestep_sampling": "pretrain", "clean_share": 40})
+    assert (moved < 0.5).float().mean().item() == pytest.approx(0.40, abs=4e-3)
+    assert len(logged) == 1 and "40%" in logged[0]
+    # the other modes don't take one
+    assert MossImageDriver.info.clean_share_modes == ["pretrain"]
+
+
+def test_clean_share_settings_are_checked_only_where_the_mode_takes_one():
+    from fastapi import HTTPException
+    from dainamo.server.validation import check_clean_share
+    s = {"timestep_sampling": "pretrain", "clean_share": "40"}
+    check_clean_share(s, ["pretrain"])
+    assert s["clean_share"] == 40.0
+    for bad in (0.5, 100, "x", float("nan")):
+        with pytest.raises(HTTPException):
+            check_clean_share({"timestep_sampling": "pretrain", "clean_share": bad}, ["pretrain"])
+    hidden = {"timestep_sampling": "uniform", "clean_share": 500}  # New job hides it: it can't block the job
+    check_clean_share(hidden, ["pretrain"])
+    assert hidden["clean_share"] == 0.0
+    off = {"timestep_sampling": "pretrain", "clean_share": 0}
+    check_clean_share(off, ["pretrain"])
+    assert off["clean_share"] == 0.0
+
+
+# --- the profile: Base to train, SFT to preview, the small VAE ----------------------------------------------------
+
+def test_base_trains_sft_previews_and_the_small_vae_is_recommended():
+    from dainamo.engine.families.moss_image.driver import MossImageDriver
+    recommended = {d.field: d.path for d in MossImageDriver.downloads if d.recommended}
+    assert "_base_" in recommended["diffusion_model"]
+    assert "_sft_" in recommended["preview_model"]
+    assert recommended["vae"].endswith("flux2-vae_small.safetensors")
+    assert not any("_sft_" in d.path for d in MossImageDriver.downloads if d.field == "diffusion_model")
+    assert MossImageDriver.preview_field == "preview_model"
+    field = next(f for f in MossImageDriver.info.profile_fields if f.key == "preview_model")
+    assert not field.required
+
+
+def _dit_header(path):
+    from conftest import header_only_safetensors
+    header_only_safetensors(path, {"layers.41.proj.ffn_down.weight": ("BF16", (3072, 8192)),
+                                   "text_embedder.proj.weight": ("BF16", (3072, 4096))})
+    return str(path)
+
+
+def test_the_profile_warns_about_sft_to_train_and_base_or_the_same_file_to_preview(tmp_path):
+    from dainamo.engine.families.moss_image.driver import MossImageDriver
+    base = _dit_header(tmp_path / "moss_image_base_bf16.safetensors")
+    sft = _dit_header(tmp_path / "moss_image_sft_int8_convrot.safetensors")
+
+    def check(**profile):
+        return {o["field"]: o for o in MossImageDriver.validate_profile(profile)}
+
+    good = check(diffusion_model=base, preview_model=sft)
+    assert good["diffusion_model"]["level"] == "ok" and good["preview_model"]["level"] == "ok"
+    assert check(diffusion_model=sft)["diffusion_model"]["level"] == "warning"
+    assert "Base" in check(diffusion_model=sft)["diffusion_model"]["message"]
+    same = check(diffusion_model=base, preview_model=base)["preview_model"]
+    assert same["level"] == "warning" and "own file" in same["message"]
+    other_base = _dit_header(tmp_path / "moss_image_base_int8.safetensors")
+    assert check(diffusion_model=base, preview_model=other_base)["preview_model"]["level"] == "warning"
+    assert "preview_model" not in check(diffusion_model=base)  # optional: nothing said when it's blank
+
+
+def test_the_preview_model_is_none_when_blank_or_the_diffusion_models_own_file(tmp_path):
+    from dainamo.engine.families.moss_image.driver import MossImageDriver
+    base = _dit_header(tmp_path / "base.safetensors")
+    sft = _dit_header(tmp_path / "sft.safetensors")
+    cpu = torch.device("cpu")
+    assert MossImageDriver({"diffusion_model": base}, cpu).preview_model_path() == ""
+    assert MossImageDriver({"diffusion_model": base, "preview_model": base}, cpu).preview_model_path() == ""
+    assert MossImageDriver({"diffusion_model": base, "preview_model": sft}, cpu).preview_model_path() == sft

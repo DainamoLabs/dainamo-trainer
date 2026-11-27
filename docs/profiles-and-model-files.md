@@ -23,9 +23,26 @@ tagged **HF cache**. You can save the profile while its download runs.
 **Turbo models** (Krea 2 Turbo, Qwen-Image 2.1 Turbo) need Ostris's training
 adapter: training one without it breaks its few-step sampling. A profile whose
 diffusion model's file name contains "turbo" and has no adapter gets a warning.
-Use **Download** to put the adapter in your `loras` folder. An `owner/repo/file`
+**MiniMax H3** and **MiniMax H3 Image** are distilled too, and train with their
+adapters likewise: each H3 variant has its own (fl2va's, ref2va's), and a
+profile without one, or with another model's, gets a warning. Use **Download**
+to put the adapter in your `loras` folder. An `owner/repo/file`
 path also works, but downloads into the hidden Hugging Face cache, where ComfyUI
 doesn't look.
+
+### Preview models
+
+A **Preview model** (MOSS-Image) is a model training samples render on instead
+of the diffusion model, with the LoRA as it is at that step: train on MOSS-Image
+Base, as OpenMOSS recommend, and see the LoRA on SFT, the model it's used on.
+It loads at the first sample; while samples render the diffusion model waits in
+system RAM, and between them the preview model does (about 5 GB for SFT's int8
+file, 10 GB for bf16), which the memory estimate counts. Leave it blank to
+sample on the diffusion model. A finetune's samples always render on the model
+it trains. The concept bleed check still renders on the diffusion model; the
+likeness score's floor renders on the preview model, as the samples do. A
+MOSS-Image profile with SFT as its diffusion model, or Base as its preview
+model, gets a warning.
 
 [Merge & extract](merge-and-extract.md), the third tab, merges LoRAs and
 extracts them from finetuned models.

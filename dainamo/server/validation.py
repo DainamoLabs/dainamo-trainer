@@ -15,9 +15,10 @@ MIN_SONG_SECONDS, MAX_SONG_SECONDS = 5, 360  # music clips and samples (YuE2 wri
 MAX_LYRICS = 6000
 
 
-def check_settings(s: dict, div: int, audio: bool = False) -> dict:
+def check_settings(s: dict, div: int, audio: bool = False, clean_share_modes: tuple[str, ...] | list[str] = ()) -> dict:
     """Coerce and sanity-check the numeric training settings, filling in the optional ones left out; raises 400 with
-    a readable message. ``audio``: a music family's job, which trains on clips of songs rather than at resolutions."""
+    a readable message. ``audio``: a music family's job, which trains on clips of songs rather than at resolutions.
+    ``clean_share_modes``: the family's timestep modes that take a clean-end share (``check_clean_share``)."""
     def num(key, kind, lo=None, hi=None):
         try:
             v = kind(s[key])
@@ -56,13 +57,14 @@ def check_settings(s: dict, div: int, audio: bool = False) -> dict:
             s[key] = bool(s[key])
     if s.get("auto_frames"):  # each clip at its own length: a clip trains at most the clip length, so the longest
         s["num_frames"] = MAX_FRAMES
-    if s.get("optimizer") not in (None, "adamw8bit", "adamw", "adafactor", "prodigy"):
+    if s.get("optimizer") not in (None, "adamw8bit", "adamw", "adafactor", "prodigy", "muon"):
         raise HTTPException(400, f"Unknown optimizer {s.get('optimizer')!r}")
     check_network(s)
     s["sample_prompts"] = check_sample_prompts(s.get("sample_prompts", []), div, audio)
     check_refmod(s)  # first: a RefMod turns the slider, checkpoint picker and concept bleed off
     check_finetune(s)
     check_loss_and_ema(s)
+    check_clean_share(s, clean_share_modes)
     check_evaluation(s, div, audio)
     check_slider(s)
     return s
@@ -128,6 +130,23 @@ def check_loss_and_ema(s: dict) -> None:
     if s["ema_enabled"] and s.get("finetune_enabled"):
         raise HTTPException(400, "EMA weights are for LoRAs and LoKrs: a finetune's weights are the whole model, too "
                                  "big to keep an average of beside it. Turn EMA off to finetune.")
+
+
+def check_clean_share(s: dict, modes: tuple[str, ...] | list[str]) -> None:
+    """The clean-end share (``clean_share``): the percent of training steps drawn below noise 0.5, 1 to 99, or 0 for
+    the timestep mode's own. Only a mode in ``modes`` (the family's ``clean_share_modes``) takes one; with any other,
+    and New job hides it then, it's 0."""
+    v = s.get("clean_share")
+    if s.get("timestep_sampling") not in modes or v in (None, ""):
+        s["clean_share"] = 0.0
+        return
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Setting 'clean_share' must be a number")
+    if v != 0 and not 1 <= v <= 99:  # NaN fails too
+        raise HTTPException(400, f"The clean-end share ({v:g}%) must be 1 to 99%, or 0 for the schedule's own")
+    s["clean_share"] = v
 
 
 def check_finetune(s: dict) -> None:

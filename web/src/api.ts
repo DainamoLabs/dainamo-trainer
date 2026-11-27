@@ -28,6 +28,8 @@ export type Family = {
   sources: FamilySources | null;
   // the structured prompts and captions it was trained on ("ideogram4": JSON captions, with a layout editor); "": text
   caption_format: string;
+  // the timestep modes a job's clean-end share (settings.clean_share) reshapes; []: it doesn't take one
+  clean_share_modes: string[];
 };
 
 // label: one source dataset ("Source dataset"); noun: one of its images ("source image"); variants: the profile

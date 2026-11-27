@@ -50,7 +50,7 @@ DROPPED_SUFFIXES = (".comfy_quant", ".comfy_attention.config", "scaled_fp8")
 SCALE_SUFFIXES = (".weight_scale", ".input_scale", ".scale_weight", ".scale_input", ".weight_scale_2",
                   ".pre_quant_scale")
 # optimizer state per trainable parameter, on top of the fp32 weight and gradient
-OPTIMIZER_BYTES = {"adamw8bit": 2, "adamw": 8, "adafactor": 4, "prodigy": 16}
+OPTIMIZER_BYTES = {"adamw8bit": 2, "adamw": 8, "adafactor": 4, "prodigy": 16, "muon": 4}  # muon: its momentum
 CONTEXT_BYTES = 0.5 * GB  # CUDA context and cuBLAS workspaces, outside PyTorch's allocator
 FRAGMENTATION = 0.03  # allocator slack, as a share of the peak
 # streamed blocks' worth of VRAM while offloading: the running and prefetched copies, plus the one
@@ -82,6 +82,22 @@ def _header(path: str, mtime: float) -> dict[str, tuple[str, tuple[int, ...]]]:
         header = json.loads(f.read(n))
     header.pop("__metadata__", None)
     return {k: (v["dtype"], tuple(v["shape"])) for k, v in header.items()}
+
+
+@lru_cache(maxsize=32)
+def _metadata(path: str, mtime: float) -> dict[str, str]:
+    with open(path, "rb") as f:
+        n = struct.unpack("<Q", f.read(8))[0]
+        if n > 100 << 20:
+            raise ValueError("not a .safetensors file")
+        meta = json.loads(f.read(n)).get("__metadata__") or {}
+    return {str(k): str(v) for k, v in meta.items()}
+
+
+def metadata(path: str) -> dict[str, str]:
+    """A single .safetensors file's ``__metadata__`` ({} without one)."""
+    path = os.path.expanduser(path)
+    return _metadata(path, os.path.getmtime(path))
 
 
 def tensors(path: str) -> dict[str, tuple[str, tuple[int, ...]]]:
@@ -442,6 +458,8 @@ def project(driver_cls, profile: dict, settings: dict, kind: str = "train") -> d
                        "model": False, "model_ram": "streamed" if kind != "train" else None, "parts": parts,
                        "ram": ram})
     _add_companions(driver_cls, profile, kind, phases, notes)
+    if kind == "train" and not finetune:
+        _add_preview(driver_cls, profile, phases, notes, resident + sum(blocks), params)
     return _projection(mem, phases, notes, resident, blocks, params, IN_FLIGHT_BLOCKS + (1 if finetune else 0))
 
 
@@ -465,6 +483,34 @@ def _add_companions(driver_cls, profile: dict, kind: str, phases: list, notes: l
                 continue
             ph["parts"].append([label, vram / GB])
             ph["ram"] = [*ph.get("ram", []), [label, sum(blocks) / GB]]
+
+
+def _add_preview(driver_cls, profile: dict, phases: list, notes: list, model_bytes: int, params: int) -> None:
+    """The profile's preview model (``FamilyDriver.preview_field``), which samples render on in the diffusion model's
+    place (that one waits in system RAM meanwhile), with a copy of the LoRA in fp32; between samples it waits in system
+    RAM itself. Its blocks stream as the diffusion model's do, so the sampling phase counts the diffusion model's
+    weights, plus what the preview model has beyond them."""
+    field_ = driver_cls.preview_field
+    path = os.path.expanduser(str(profile.get(field_) or "").strip()) if field_ else ""
+    if not path:
+        return
+    if not os.path.exists(path):
+        notes.append("The preview model isn't downloaded yet, so it isn't counted.")
+        return
+    dm = os.path.expanduser(str(profile.get("diffusion_model") or ""))
+    if os.path.exists(dm) and os.path.samefile(path, dm):
+        return
+    pv_resident, pv_blocks, _ = model_weights(driver_cls, path)
+    preview = pv_resident + sum(pv_blocks)
+    for ph in phases:
+        if ph["id"] == "sampling":
+            ph["parts"] += [["Preview model, beyond the diffusion model", max(0, preview - model_bytes) / GB],
+                            ["Preview model's LoRA", params * 4 / GB]]
+            ph["ram"] = [*ph.get("ram", []), ["Diffusion model, while samples render", model_bytes / GB]]
+        elif ph["id"] in ("training", "decoding"):
+            ph["ram"] = [*ph.get("ram", []), ["Preview model", preview / GB]]
+    notes.append("Samples render on the preview model, with the diffusion model waiting in system RAM meanwhile; "
+                 f"between samples the preview model ({preview / GB:.1f} GB) waits there.")
 
 
 def _projection(mem, phases, notes, resident, blocks, params, in_flight: int = IN_FLIGHT_BLOCKS) -> dict:

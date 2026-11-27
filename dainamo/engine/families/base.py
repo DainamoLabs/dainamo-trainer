@@ -166,6 +166,9 @@ class FamilyInfo:
     # the structured prompts and captions it was trained on, for which the web UI offers a layout editor ("ideogram4":
     # Ideogram 4's JSON captions, ``families.ideogram4.caption``); "": plain text
     caption_format: str = ""
+    # the timestep modes whose distribution a job's "clean-end share" reshapes (``settings.clean_share``: the percent
+    # of steps drawn below noise 0.5, the curve's width kept); []: the family doesn't take one
+    clean_share_modes: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
         return {
@@ -184,6 +187,7 @@ class FamilyInfo:
             "finetune": self.finetune,
             "sources": self.sources,
             "caption_format": self.caption_format,
+            "clean_share_modes": self.clean_share_modes,
         }
 
 
@@ -244,6 +248,10 @@ class FamilyDriver:
     # unconditional model): every block streamed from system RAM, and kept loaded once a sample has loaded it. For the
     # projection, which counts their blocks in RAM and their other weights, plus the blocks running, in VRAM
     companion_models: tuple[tuple[str, str], ...] = ()
+    # the profile field of a model training samples render on instead of the diffusion model, with the LoRA as it is
+    # then (MOSS-Image: train Base, preview on SFT, the model the LoRA is used on); "": none. Same architecture as the
+    # diffusion model, so the LoRA's layers match. See ``preview_model_path``
+    preview_field: str = ""
     # parts of a single-file checkpoint that load as the text encoder or VAE, for the projection:
     # {"text_encoder" | "vae": (key prefix, bytes per weight once loaded)}
     bundled: dict[str, tuple[str, int]] = {}
@@ -342,6 +350,24 @@ class FamilyDriver:
         would round them to even)."""
         share = self.offload if offload is None else offload
         return max(0, min(num_blocks, math.floor(float(share or 0) * num_blocks + 0.5)))
+
+    def preview_model_path(self) -> str:
+        """The profile's preview model (``preview_field``), or "" when it has none, or it's the diffusion model's file."""
+        import os
+
+        if not self.preview_field:
+            return ""
+        path = os.path.expanduser(str(self.profile.get(self.preview_field) or "").strip())
+        dm = os.path.expanduser(str(self.profile.get("diffusion_model") or "").strip())
+        if not path or (os.path.exists(path) and os.path.exists(dm) and os.path.samefile(path, dm)):
+            return ""
+        return path
+
+    def load_preview_model(self) -> tuple[nn.Module, Any]:
+        """The preview model (``preview_model_path``), frozen, with the job's share of its blocks streamed: (model,
+        its BlockSwapper or None)."""
+        model, swapper = self.load_diffusion_file(self.preview_model_path(), self.offload, what="preview model")
+        return model.requires_grad_(False).eval(), swapper
 
     def load_transformer(self, trainable: bool = False) -> nn.Module:
         """Load the diffusion model, keeping quantized layers quantized. With ``offload`` set, the

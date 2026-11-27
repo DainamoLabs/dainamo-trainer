@@ -327,6 +327,18 @@ class LoRANetwork:
                 os.remove(tmp)
             raise
 
+    @torch.no_grad()
+    def copy_from(self, other: "LoRANetwork"):
+        """``other``'s adapter weights, layer by layer: a network on another copy of the same model (a preview model's),
+        with the same targets, rank and kind. Raises ValueError when the layers don't line up."""
+        if list(self.modules) != list(other.modules) or self.kind != other.kind:
+            raise ValueError(f"{len(other.modules)} {other.kind} layers to copy onto {len(self.modules)} "
+                             f"{self.kind} layers that don't match them")
+        for a, b in zip(self.parameters(), other.parameters()):
+            if a.shape != b.shape:
+                raise ValueError(f"an adapter of shape {tuple(b.shape)} onto one of {tuple(a.shape)}")
+            a.copy_(b)
+
     def load(self, path: str):
         self.load_state_dict(load_file(path))
 
