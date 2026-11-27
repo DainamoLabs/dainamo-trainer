@@ -7,9 +7,10 @@
 ## New job
 
 Pick a profile, the datasets and the training settings, then add the job to the
-queue. **Add to queue** leaves it there ready to start, until you press
-**Start** on it (or **Start all** when several are ready), so you can line up
-jobs and check them first; **Add and start** queues it to run at once. The
+queue. **Add to queue** queues it to run after the jobs ahead of it; **Add
+without starting** leaves it there ready to start, until you press **Start** on
+it (or **Start all** when several are ready), so you can line up jobs and check
+them first. The
 sidebar sums up the run (its datasets, epochs, saves and file size)
 and estimates its memory; when **Add to queue** is greyed out, the line under it
 says what's missing.

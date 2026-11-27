@@ -1829,8 +1829,8 @@ def _wait_for_state(client, state, timeout=10.0):
 
 
 def test_a_new_job_waits_for_start(client, tmp_path, monkeypatch):
-    """Add to queue makes a job ready, not queued: the queue doesn't run it until it's started, and then it goes
-    behind the jobs already waiting."""
+    """Add without starting makes a job ready, not queued: the queue doesn't run it until it's started, and then it
+    goes behind the jobs already waiting."""
     from dainamo.server import db
     from dainamo.server.queue import scheduler
 
@@ -1861,7 +1861,7 @@ def test_a_new_job_waits_for_start(client, tmp_path, monkeypatch):
         # cancelled while ready: stopped, and it can be queued again like any stopped job
         client.post(f"/api/jobs/{first['id']}/action", json={"action": "stop"})
         assert client.get(f"/api/jobs/{first['id']}").json()["status"] == "stopped"
-        # Add and start: queued at once, and the flag isn't kept in its config
+        # Add to queue: queued at once, and the flag isn't kept in its config
         with scheduler.paused():
             third = client.post("/api/jobs", json={**body, "start": True}).json()
             assert third["status"] == "queued" and "start" not in third["config"]

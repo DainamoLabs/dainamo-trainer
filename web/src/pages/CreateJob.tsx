@@ -1229,9 +1229,9 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
           ) : (
             <div className="create-actions">
               <button className="btn create-submit" disabled={busy || !!blocked} onClick={() => submit()}
-                title="Add it to the Queue as ready: it runs when you press Start there"><IconPlus /> Add to queue</button>
+                title="Add it to the Queue as ready: it runs when you press Start there"><IconPlus /> Add without starting</button>
               <button className="btn primary create-submit" disabled={busy || !!blocked} onClick={() => submit(false, true)}
-                title="Add it and queue it to run on the next free GPU"><IconPlay /> Add and start</button>
+                title="Queue it to run after the jobs ahead of it, on the next free GPU"><IconPlay /> Add to queue</button>
             </div>
           )}
           {edit && <button className="btn ghost" style={{ width: "100%" }} onClick={() => go("queue", edit.id)}>Cancel</button>}
