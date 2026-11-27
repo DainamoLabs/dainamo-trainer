@@ -3,7 +3,7 @@ import { api, type Family, type Job, type LoraOption, type Profile } from "../ap
 import { go } from "../App";
 import { ExtractLora, How, NameField, Submit, byJob, fileBase, outName, stem, useSettled } from "../components/ExtractLora";
 import { IconFolder, IconInfo, IconLayers, IconPlus, IconX } from "../components/icons";
-import { Empty, FileBrowser, PathInput, ProfileOptions, familyBadge, fmtSize, usePoll, useToast } from "../components/ui";
+import { Empty, PathInput, ProfileOptions, familyBadge, fmtSize, useBrowse, usePoll, useToast } from "../components/ui";
 
 const MERGE_RANKS = [4, 8, 16, 32, 64, 128, 256, 512];
 const PROFILE_KEY = "dainamo.tools.profile";
@@ -72,7 +72,7 @@ function MergeForm({ profile, family }: { profile: Profile; family: Family }) {
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState<MergePlan | null>(null);
   const [err, setErr] = useState("");
-  const [browsing, setBrowsing] = useState(false);
+  const { browse, waiting, browser } = useBrowse((p) => browsed(p));
   const paths = useSettled(inputs.map((i) => i.path.trim()).filter(Boolean));
   const jobs = useMemo(() => byJob(options), [options]);
 
@@ -173,7 +173,7 @@ function MergeForm({ profile, family }: { profile: Profile; family: Family }) {
       </div>
       <div className="row wrap">
         <button className="btn lg outline" onClick={() => setInputs([...inputs, { path: "", strength: 1, custom: false }])} disabled={inputs.length >= 8}><IconPlus /> Add LoRA</button>
-        <button className="btn lg outline" onClick={() => setBrowsing(true)} disabled={inputs.length >= 8 && inputs.every((x) => x.path.trim())}><IconFolder /> Browse files</button>
+        <button className="btn lg outline" onClick={() => browse({ mode: "file", start: "", exts: ".safetensors", title: "Choose a LoRA" })} disabled={waiting || (inputs.length >= 8 && inputs.every((x) => x.path.trim()))}><IconFolder /> {waiting ? "Choosing…" : "Browse files"}</button>
       </div>
       {options && options.length === 0 && <div className="me-note"><IconInfo />No {family.label} LoRAs trained yet: Browse files for others.</div>}
       {err && <div className="error-box small">{err}</div>}
@@ -197,9 +197,7 @@ function MergeForm({ profile, family }: { profile: Profile; family: Family }) {
       </How>
       <NameField value={name} placeholder={auto} onChange={setName} />
       <Submit busy={busy} why={why} onClick={start} />
-      {browsing && (
-        <FileBrowser start="~" mode="file" exts=".safetensors" onClose={() => setBrowsing(false)} onPick={(p) => { setBrowsing(false); browsed(p); }} />
-      )}
+      {browser}
     </div>
   );
 }

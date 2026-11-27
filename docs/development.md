@@ -57,6 +57,7 @@ dainamo/
     notify.py             webhooks when a job ends
     hardware.py           GPU, CPU and RAM readings
     auth.py               sign-in for remote access
+    native_dialog.py      Browse's file dialog: the computer's own, for a browser on the same machine
     captioner.py          Auto-Caption and Enhance prompt requests
     llama_server.py       the caption server Dainamo runs (llama-server or textgen)
     dataset_check.py      the dataset health check
@@ -126,6 +127,7 @@ only the header matters.
 
 | File | Checks |
 | --- | --- |
+| `test_native_dialog.py` | Browse's file dialog: only for a browser on this machine (not through a proxy), each dialog program's command line taking the request as arguments only, a stand-in zenity's choice, cancel and error, one dialog at a time, the routes |
 | `test_quant.py` | small ComfyUI-style fp8 and int8/convrot files: loading, forward/backward parity, per-channel scale precision, LoRA gradients. With both Krea 2 Turbo files present, that int8_convrot and fp8_scaled agree layer by layer |
 | `test_moss.py` | the MOSS-Image DiT and sampling schedule against OpenMOSS's reference code (fetched from Hugging Face), the training noise sampler against the report's eq. (4), the clean-end share (the share drawn, out-of-reach shares, its settings), Base to train and SFT to preview in the download list and the profile's warnings |
 | `test_muon.py` | Muon: Newton-Schulz flattening singular values, batched matrices as one at a time, steps against `torch.optim.Muon`'s update, AdamW for what isn't a matrix, its saved state, a LoRA learning with it, jobs taking it |

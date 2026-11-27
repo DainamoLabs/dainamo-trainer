@@ -16,6 +16,13 @@ it finds the profiles that use a file; the family menu shows one family's
 profiles. A card's **⋯** duplicates or deletes the profile. Deleting leaves the
 model files, and jobs made with it keep their settings.
 
+**Browse** opens your computer's own file dialog when the browser runs on the
+same computer as Dainamo, on a desktop (on Linux it needs `zenity` or
+`kdialog`). Only the file's location is kept; nothing is uploaded. From another
+device, or where there's no dialog to show, Browse opens Dainamo's own file
+browser instead, listing the server's folders. Every Browse button in Dainamo
+works this way.
+
 Each file field has a **Download** button, and lists matching files on this
 machine when it's empty or the file is wrong; one from the Hugging Face cache is
 tagged **HF cache**. You can save the profile while its download runs.

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type Family, type ModelFamily, type ModelField, type ModelsOverview, type Profile } from "../api";
 import { IconAlert, IconCheck, IconDown, IconDownload, IconInfo, IconMinusCircle, IconSearch } from "../components/icons";
 import { ACTIVE, DownloadDialog, TaskRow } from "../components/ModelDownload";
-import { FileBrowser, usePoll, useToast } from "../components/ui";
+import { useBrowse, usePoll, useToast } from "../components/ui";
 
 /** The files a profile of this family would use: the first usable one found per field, and the variant the
  *  diffusion model is for. Where files are for one of the family's models (FLUX.2 Klein's 4B or 9B), the others
@@ -100,9 +100,9 @@ function FieldRow({ f, overview, searched, onDownload }: { f: ModelField; overvi
 function FolderCard({ ov, suggested, onSaved }: { ov: Overview; suggested: string; onSaved: () => void }) {
   const toast = useToast();
   const [draft, setDraft] = useState<string | null>(null); // null: not edited, so the folder (or the suggestion)
-  const [browsing, setBrowsing] = useState(false);
   const [saving, setSaving] = useState(false);
   const value = draft ?? (ov.folder || suggested);
+  const { browse, waiting, browser } = useBrowse((p) => save(p));
   const save = async (folder: string) => {
     setSaving(true);
     try {
@@ -151,12 +151,10 @@ function FolderCard({ ov, suggested, onSaved }: { ov: Overview; suggested: strin
         <input className="mono" value={value} placeholder="/path/to/ComfyUI/models" aria-label="ComfyUI models folder"
           onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && changed && !saving && save(value.trim())} />
         {(changed || !ov.folder) && <button className="btn primary lg" disabled={!changed || saving} onClick={() => save(value.trim())}>Use this folder</button>}
-        <button className="btn lg outline" onClick={() => setBrowsing(true)}>{value.trim() ? "Choose another" : "Browse"}</button>
+        <button className="btn lg outline" disabled={waiting} onClick={() => browse({ mode: "dir", start: value.trim(), title: "Choose the ComfyUI models folder" })}>{waiting ? "Choosing…" : value.trim() ? "Choose another" : "Browse"}</button>
       </div>
       {!ov.folder && suggested && value.trim() === suggested && <p className="help">Your profiles use files in this folder.</p>}
-      {browsing && (
-        <FileBrowser start={value.trim() || "~"} mode="dir" onClose={() => setBrowsing(false)} onPick={(p) => { setBrowsing(false); save(p); }} />
-      )}
+      {browser}
     </div>
   );
 }

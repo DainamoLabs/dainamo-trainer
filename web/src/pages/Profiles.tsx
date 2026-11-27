@@ -135,7 +135,7 @@ function ProfileEditor(props: { families: Family[]; initial: Partial<Profile> | 
             <label className="field" key={f.key} onClick={(e) => f.kind === "path" && e.preventDefault()}>
               <span>{f.label}{!f.required && <span className="faint"> · optional</span>}{f.hint && <span className="field-hint">{f.hint}</span>}</span>
               {f.kind === "path" ? (
-                <PathInput value={value} onChange={(x) => set(f.key, x)} exts=".safetensors,.sft,.gguf" validation={v}
+                <PathInput value={value} onChange={(x) => set(f.key, x)} exts=".safetensors,.sft,.gguf" validation={v} title={`Choose the ${f.label.toLowerCase()}`}
                   placeholder={f.hint ? `${f.hint} (.safetensors)` : undefined}
                   extra={mf && mf.downloads.length > 0 && (
                     <button type="button" className="btn" title="Download it from Hugging Face" onClick={() => setDownload(f.key)}><IconDownload /> Download</button>

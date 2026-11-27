@@ -6,11 +6,12 @@ import os
 import re
 import string
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
 
 from ...engine.families import load as load_families
 from ...engine.transcribe import MODELS as WHISPER_MODELS
-from .. import db, hardware, notify
+from .. import db, hardware, native_dialog, notify
 from .common import not_found
 
 router = APIRouter(prefix="/api")
@@ -308,3 +309,33 @@ def browse(path: str = "~", exts: str = ""):
     # Windows: the drive letters, since "up" stops at a drive's root
     return {"path": path, "parent": os.path.dirname(path), "dirs": dirs, "files": files, "sep": os.sep,
             "roots": _drives() if os.name == "nt" else []}
+
+
+@router.get("/fs/native")
+def native_available(request: Request):
+    """Whether Browse can open this computer's own file dialog: for a browser on this machine, with a desktop."""
+    return {"available": native_dialog.is_local(request.client and request.client.host, request.headers)
+            and native_dialog.tool() is not None}
+
+
+class PickIn(BaseModel):
+    mode: str = "file"
+    start: str = ""
+    exts: str = ""
+    title: str = ""
+
+
+@router.post("/fs/pick")
+def native_pick(body: PickIn, request: Request):
+    """Open this computer's file dialog and wait for it: ``{"path": ...}``, null if it was cancelled. A POST, so
+    other websites can't open it (the cross-site guard), and only for a request from this machine."""
+    if not native_dialog.is_local(request.client and request.client.host, request.headers):
+        raise HTTPException(403, "The computer's file dialog opens only for a browser on the same machine")
+    if body.mode not in ("file", "dir"):
+        raise HTTPException(422, "mode is file or dir")
+    try:
+        return {"path": native_dialog.pick(body.mode, body.start, body.exts, body.title)}
+    except native_dialog.Busy as e:
+        raise HTTPException(409, str(e))
+    except native_dialog.Failed as e:
+        raise HTTPException(503, str(e))

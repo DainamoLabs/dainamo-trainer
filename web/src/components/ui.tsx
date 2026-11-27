@@ -258,18 +258,59 @@ export function FileBrowser(props: { start: string; mode: "file" | "dir"; exts?:
   );
 }
 
+// whether the server can open this computer's own file dialog for this browser (asked once; false once it fails)
+let nativeDialog: Promise<boolean> | null = null;
+const canOpenNative = () => (nativeDialog ??= api.get<{ available: boolean }>("/api/fs/native").then((r) => r.available, () => false));
+
+type BrowseOpts = { mode: "file" | "dir"; start: string; exts?: string; title?: string };
+
+/** A Browse button: the computer's own file dialog when the server can show one for this browser (it's on the same
+ *  machine, with a desktop), else the page's file browser (another device, or no dialog program). ``browse`` opens
+ *  it, ``waiting`` is true while the computer's dialog is open, and ``browser`` is the page's, to render. */
+export function useBrowse(onPick: (p: string) => void) {
+  const toast = useToast();
+  const [inPage, setInPage] = useState<BrowseOpts | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const browse = async (o: BrowseOpts) => {
+    if (waiting) return;
+    if (await canOpenNative()) {
+      setWaiting(true);
+      try {
+        const r = await api.post<{ path: string | null }>("/api/fs/pick", { ...o, exts: o.exts || "" });
+        if (r.path) onPick(r.path);
+        return;
+      } catch (e: any) {
+        if (e?.status === 409) return toast("A file dialog is already open. It may be behind this window.", true);
+        nativeDialog = Promise.resolve(false); // it can't open one after all: the page's browser from now on
+      } finally {
+        setWaiting(false);
+      }
+    }
+    setInPage(o);
+  };
+  const browser = inPage && (
+    <FileBrowser start={inPage.start ? (inPage.mode === "dir" ? inPage.start : inPage.start.replace(/[\\/][^\\/]*$/, "") || "/") : "~"}
+      mode={inPage.mode} exts={inPage.exts} onClose={() => setInPage(null)} onPick={(p) => { setInPage(null); onPick(p); }} />
+  );
+  return { browse, waiting, browser };
+}
+
 export function PathInput(props: {
   value: string; onChange: (v: string) => void; mode?: "file" | "dir"; exts?: string; placeholder?: string;
   validation?: { level: string; message: string };
+  title?: string; // the computer's file dialog's title
   extra?: React.ReactNode; // after Browse, e.g. a Download button
 }) {
-  const [open, setOpen] = useState(false);
+  const { browse, waiting, browser } = useBrowse(props.onChange);
   const v = props.validation;
   return (
     <div className="stack" style={{ gap: 5 }}>
       <div className="row">
         <input className="mono" value={props.value} placeholder={props.placeholder} onChange={(e) => props.onChange(e.target.value)} />
-        <button type="button" className="btn" onClick={() => setOpen(true)}>Browse</button>
+        <button type="button" className="btn" disabled={waiting}
+          onClick={() => browse({ mode: props.mode || "file", start: props.value, exts: props.exts, title: props.title })}>
+          {waiting ? "Choosing…" : "Browse"}
+        </button>
         {props.extra}
       </div>
       {v && (
@@ -277,30 +318,23 @@ export function PathInput(props: {
           {v.level === "ok" ? <IconCheck width={13} height={13} /> : <IconAlert width={13} height={13} />} {v.message}
         </div>
       )}
-      {open && (
-        <FileBrowser
-          start={props.value ? (props.mode === "dir" ? props.value : props.value.replace(/[\\/][^\\/]*$/, "") || "/") : "~"}
-          mode={props.mode || "file"}
-          exts={props.exts}
-          onClose={() => setOpen(false)}
-          onPick={(p) => { props.onChange(p); setOpen(false); }}
-        />
-      )}
+      {browser}
     </div>
   );
 }
 
 /** Comma-separated image paths with a Browse button that appends one. */
 export function ImagesInput(props: { value: string; onChange: (v: string) => void; multiple: boolean; placeholder: string }) {
-  const [open, setOpen] = useState(false);
+  const { browse, waiting, browser } = useBrowse((p) =>
+    props.onChange(props.multiple && props.value.trim() ? `${props.value.trim()}, ${p}` : p));
   return (
     <div className="row">
       <input className="mono" value={props.value} placeholder={props.placeholder} onChange={(e) => props.onChange(e.target.value)} />
-      <button type="button" className="btn" onClick={() => setOpen(true)}>Browse</button>
-      {open && (
-        <FileBrowser start="~" mode="file" exts=".png,.jpg,.jpeg,.webp" onClose={() => setOpen(false)}
-          onPick={(p) => { props.onChange(props.multiple && props.value.trim() ? `${props.value.trim()}, ${p}` : p); setOpen(false); }} />
-      )}
+      <button type="button" className="btn" disabled={waiting}
+        onClick={() => browse({ mode: "file", start: props.value.split(",").pop()?.trim() || "", exts: ".png,.jpg,.jpeg,.webp", title: "Choose an image" })}>
+        {waiting ? "Choosing…" : "Browse"}
+      </button>
+      {browser}
     </div>
   );
 }
