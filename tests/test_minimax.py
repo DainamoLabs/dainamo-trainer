@@ -355,3 +355,38 @@ def test_the_noise_range_reaches_the_rows():
     call = m.calls[0]
     video_t = call["row_timesteps"][:, call["video_indices"]]  # the model's t is 1 - sigma
     assert float(video_t.min()) >= 0.4 - 1e-6 and float(video_t.max()) <= 0.6 + 1e-6
+
+
+def test_the_training_adapter_is_checked_against_the_variant(tmp_path):
+    from conftest import header_only_safetensors
+
+    from dainamo.engine.families.minimax_h3_image.driver import MinimaxH3ImageDriver
+
+    def adapter(name, base):
+        path = tmp_path / f"{name}.safetensors"
+        header_only_safetensors(path, {"diffusion_model.blocks.0.attn.qkv_proj.lora_A.weight": ("BF16", (32, 8))},
+                                {"ss_base_model_version": base})
+        return str(path)
+
+    def warnings(F, profile):
+        return [o["message"] for o in F.validate_profile(profile)
+                if o["field"] == "training_adapter" and o["level"] == "warning"]
+
+    fl, ref, image = adapter("fl", "minimax_h3"), adapter("ref", "minimax_h3_ref2va"), adapter("img", "minimax_h3_image")
+    assert "guidance-distilled" in warnings(MinimaxH3Driver, {"variant": "fl2va"})[0]
+    assert warnings(MinimaxH3Driver, {"variant": "fl2va", "training_adapter": fl}) == []
+    assert warnings(MinimaxH3Driver, {"variant": "ref2va", "training_adapter": ref}) == []
+    assert warnings(MinimaxH3Driver, {"variant": "ref2va", "training_adapter": fl}) == [
+        "This adapter is for fl2va, not ref2va: use the ref2va one"]
+    assert warnings(MinimaxH3Driver, {"variant": "fl2va", "training_adapter": image}) == [
+        "This adapter is for MiniMax H3 Image, not fl2va: use the fl2va one"]
+    assert warnings(MinimaxH3ImageDriver, {"training_adapter": image}) == []
+    assert warnings(MinimaxH3ImageDriver, {"training_adapter": ref})  # ref2va's, not the image model's
+    # an adapter without the metadata (a renamed or retrained one) isn't second-guessed
+    assert warnings(MinimaxH3Driver, {"variant": "ref2va", "training_adapter": adapter("bare", "")}) == []
+    # each variant downloads its own adapter; an H3 LoRA isn't taken for one by its keys
+    adapters = {d.variant: d.name for d in MinimaxH3Driver.downloads if d.field == "training_adapter"}
+    assert adapters == {"fl2va": "minimax_h3_training_adapter_v3.safetensors",
+                        "ref2va": "minimax_h3_ref2va_training_adapter_v2.safetensors"}
+    for F in (MinimaxH3Driver, MinimaxH3ImageDriver):
+        assert "training_adapter" not in F.signature_keys

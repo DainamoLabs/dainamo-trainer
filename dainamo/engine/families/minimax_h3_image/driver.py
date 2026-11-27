@@ -32,7 +32,7 @@ from ... import dataset as ds
 from ...fp8_linear import assert_materialized, materialize
 from ..base import Download, FamilyInfo, MemoryProfile, ProfileField, Workflow
 from ..minimax_h3 import packing as P
-from ..minimax_h3.driver import MinimaxH3Driver, _to_pil
+from ..minimax_h3.driver import ADAPTER_REPO, ADAPTER_REV, MinimaxH3Driver, _to_pil
 from ..minimax_h3.transformer import MiniMaxH3Transformer
 from ..minimax_h3.vae import (
     IMAGENET_MEAN, IMAGENET_STD, LATENTS_MEAN, LATENTS_STD, MiniMaxH3ImageVAE, RotaryEmbedding3d,
@@ -40,7 +40,6 @@ from ..minimax_h3.vae import (
 
 # where the model manager downloads the files from, at the commits they were checked against
 HF_REPO, HF_REV = "Comfy-Org/MiniMax-H3-Image", "892de7cb61df49753bf15145a711154803a355cb"
-ADAPTER_REPO, ADAPTER_REV = "ostris/minimax_h3_training_adapter", "e4e119caa391053286145e48ebbaf0e0c00293d3"
 
 # the sigma grid the six PDD heads were distilled on, which is also the sampling grid (the checkpoint's
 # ``pdd_sigmas``: a symmetric step spacing run through flow shift 3)
@@ -142,11 +141,12 @@ class MinimaxH3ImageDriver(MinimaxH3Driver):
     lora_metadata = {"modelspec.architecture": "minimax-h3-image/lora", "dainamo.family": "minimax_h3_image",
                      "modelspec.license": "MiniMax-H3-Image Community License Agreement",
                      "license_notice": LICENSE_NOTICE}
+    adapter_models = {"image": "minimax_h3_image"}
+    adapter_missing = "MiniMax H3 Image is distilled to 6 steps: without its training adapter, the LoRA breaks them"
     signature_keys = {
         "diffusion_model": ["blocks.0.attn.qkv_proj.weight", "final_layer.video_out.weight"],
         "text_encoder": ["layers.49.mlp.down_proj.weight", "visual.merger.linear_fc1.weight"],
         "vae": ["decoder.x_embedder.weight", "encoder.conv_in.weight"],
-        "training_adapter": ["blocks.0.attn.qkv_proj.lora_A.weight"],
     }
     signature_shapes = {
         "diffusion_model": {"final_layer.video_out.weight": (96 * PDD_STEPS,)},  # six heads: not fl2va / ref2va
@@ -175,15 +175,6 @@ class MinimaxH3ImageDriver(MinimaxH3Driver):
     def __init__(self, profile: dict, device: torch.device, log=print):
         super().__init__(profile, device, log)
         self.variant = "image"
-
-    @classmethod
-    def validate_profile(cls, profile: dict) -> list[dict]:
-        out = super().validate_profile(profile)
-        if not (profile.get("training_adapter") or "").strip():
-            out.append({"field": "training_adapter", "level": "warning",
-                        "message": "MiniMax H3 Image is distilled to 6 steps: without its training adapter, the LoRA "
-                                   "breaks them"})
-        return out
 
     # --- text -------------------------------------------------------------
     def _prepared_refs(self, item) -> list[Image.Image]:

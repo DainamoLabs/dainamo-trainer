@@ -14,7 +14,9 @@ audio sigma remapped to shift 3, the model consumes t = 1 - sigma and predicts c
 Clips with a soundtrack train audio jointly; silent clips and images carry noised silence with
 no audio loss. fl2va trains with the clip's own first frame as a keyframe on a share of steps
 (and plain text otherwise); ref2va trains with reference images from source datasets (or ``<dataset>/_refs``).
-Conditioning images also enter the Qwen3-VL presentation (``<Picture i>:`` + vision block).
+Conditioning images also enter the Qwen3-VL presentation (``<Picture i>:`` + vision block). The model is
+guidance-distilled, so a job trains with Ostris's training adapter for its variant on (as ai-toolkit does): a
+de-distill LoRA applied only while training, which keeps the trained LoRA from wearing the distillation away.
 
 It also makes RefMods (``engine.refmod``), references encoded once and saved; sampling with references takes
 them beside or instead of images (the text encoder doesn't see visual ones, as with the ComfyUI pack's Apply).
@@ -48,6 +50,10 @@ from .vae import MiniMaxH3VideoVAE, RotaryEmbedding3d, IMAGENET_MEAN, IMAGENET_S
 
 # where the model manager downloads the files from, at the commit they were checked against
 HF_REPO, HF_REV = "Comfy-Org/MiniMax-H3", "e5eb578a89295337b8ff433a035929ce0279e0b6"
+# Ostris's training adapters for the MiniMax H3 models (MiniMax H3 Image's too)
+ADAPTER_REPO, ADAPTER_REV = "ostris/minimax_h3_training_adapter", "e4e119caa391053286145e48ebbaf0e0c00293d3"
+# what an adapter's metadata (``ss_base_model_version``) names the model it was trained on, as the warnings name it
+ADAPTER_MODEL_NAMES = {"minimax_h3": "fl2va", "minimax_h3_ref2va": "ref2va", "minimax_h3_image": "MiniMax H3 Image"}
 
 MAX_TEXT_TOKENS = 512
 # the checkpoint's float32 islands (and the fp16-stored AdaLN projections, computed in fp32)
@@ -96,6 +102,13 @@ class MinimaxH3Driver(FamilyDriver):
                          help="The video VAE from the MiniMax H3 release."),
             ProfileField("audio_vae", "Audio VAE", hint="MiniMax H3 audio VAE",
                          help="The audio VAE from the MiniMax H3 release."),
+            ProfileField("training_adapter", "Training adapter", required=False, default="",
+                         hint="MiniMax H3 training adapter for the variant",
+                         help="Ostris's de-distill LoRA for the variant, applied only while training: the model is "
+                              "guidance-distilled, and a LoRA trained without it wears that away. fl2va: "
+                              "ostris/minimax_h3_training_adapter/minimax_h3_training_adapter_v3.safetensors; "
+                              "ref2va: ostris/minimax_h3_training_adapter/minimax_h3_ref2va_training_adapter_v2"
+                              ".safetensors (the versions ai-toolkit uses)."),
             ProfileField("sample_steps", "Sample steps", kind="number", default=20,
                          help="The release uses 28. No CFG: the model is guidance-distilled."),
         ],
@@ -142,6 +155,9 @@ class MinimaxH3Driver(FamilyDriver):
                            text_work=3.0)
     text_encoder_fp32 = ("visual.",)
     lora_metadata = {"modelspec.architecture": "minimax-h3/lora", "dainamo.family": "minimax_h3"}
+    # the model each variant's training adapter was trained on, as its metadata names it (``ss_base_model_version``)
+    adapter_models = {"fl2va": "minimax_h3", "ref2va": "minimax_h3_ref2va"}
+    adapter_missing = "MiniMax H3 is guidance-distilled: without its training adapter, the LoRA wears that away"
     signature_keys = {
         "diffusion_model": ["blocks.0.attn.qkv_proj.weight", "audio_patch_proj.weight"],
         "text_encoder": ["layers.49.mlp.down_proj.weight", "visual.merger.linear_fc1.weight"],
@@ -194,7 +210,39 @@ class MinimaxH3Driver(FamilyDriver):
                  sha256="7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522"),
         Download("audio_vae", HF_REPO, "vae/minimax_h3_audio_vae_fp32.safetensors", 605_254_808, "fp32", HF_REV,
                  recommended=True, sha256="8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48"),
+        # the versions ai-toolkit trains with (its ref2va v3 is newer, but ai-toolkit stayed on v2)
+        Download("training_adapter", ADAPTER_REPO, "minimax_h3_training_adapter_v3.safetensors", 310_168_800,
+                 "fl2va · v3", ADAPTER_REV, recommended=True, variant="fl2va", folder="loras",
+                 sha256="f624cd38b5540d4b1164bbf2d06ac3bb508594dd1a08229981180c45ec8ca3b1"),
+        Download("training_adapter", ADAPTER_REPO, "minimax_h3_ref2va_training_adapter_v2.safetensors", 310_168_824,
+                 "ref2va · v2", ADAPTER_REV, recommended=True, variant="ref2va", folder="loras",
+                 sha256="bf80630863b3b832bed74d016b1a287fab1213181739aed995616592541332cb"),
     ]
+
+    @classmethod
+    def validate_profile(cls, profile: dict) -> list[dict]:
+        """The base checks, and the training adapter's: missing, or (by its metadata) another model's."""
+        import os
+
+        from ...memory import metadata
+
+        out = super().validate_profile(profile)
+        path = os.path.expanduser((profile.get("training_adapter") or "").strip())
+        variant = str(profile.get("variant") or next(iter(cls.adapter_models)))
+        if not path:
+            out.append({"field": "training_adapter", "level": "warning", "message": cls.adapter_missing})
+        elif os.path.isfile(path):
+            try:
+                base = metadata(path).get("ss_base_model_version", "")
+            except (OSError, ValueError):
+                base = ""  # the base checks say what's wrong with it
+            want = cls.adapter_models.get(variant)
+            if base and want and base != want:
+                name = ADAPTER_MODEL_NAMES.get(want, want)
+                out.append({"field": "training_adapter", "level": "warning",
+                            "message": f"This adapter is for {ADAPTER_MODEL_NAMES.get(base, base)}, not {name}: "
+                                       f"use the {name} one"})
+        return out
 
     def __init__(self, profile: dict, device: torch.device, log=print):
         super().__init__(profile, device, log)
