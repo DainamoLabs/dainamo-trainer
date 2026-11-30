@@ -50,7 +50,8 @@ DROPPED_SUFFIXES = (".comfy_quant", ".comfy_attention.config", "scaled_fp8")
 SCALE_SUFFIXES = (".weight_scale", ".input_scale", ".scale_weight", ".scale_input", ".weight_scale_2",
                   ".pre_quant_scale")
 # optimizer state per trainable parameter, on top of the fp32 weight and gradient
-OPTIMIZER_BYTES = {"adamw8bit": 2, "adamw": 8, "adafactor": 4, "prodigy": 16, "muon": 4}  # muon: its momentum
+OPTIMIZER_BYTES = {"adamw8bit": 2, "adamw": 8, "adafactor": 4, "prodigy": 16, "muon": 4,  # muon: its momentum
+                   "automagic3": 2}  # its 8 sign bits, and a factored second moment and the step's temporaries
 CONTEXT_BYTES = 0.5 * GB  # CUDA context and cuBLAS workspaces, outside PyTorch's allocator
 FRAGMENTATION = 0.03  # allocator slack, as a share of the peak
 # streamed blocks' worth of VRAM while offloading: the running and prefetched copies, plus the one

@@ -20,6 +20,7 @@ dainamo/
     evaluation.py         checkpoint evaluation: validation loss, the best-checkpoint picker, concept bleed
     ema.py                an exponential moving average of the trained weights, used for saves and samples
     muon.py               the Muon optimizer (orthogonalised momentum), for torch before 2.9's torch.optim.Muon
+    automagic3.py         Automagic v3, the self-adjusting optimizer, vendored unchanged from ai-toolkit
     slider.py             concept sliders: their settings and training step
     refmod.py             RefMods: MiniMax H3 references saved as files, in ComfyUI-MiniMaxH3Mod's format
     sampling.py           flow-matching samplers and noise schedules
@@ -130,6 +131,7 @@ only the header matters.
 | `test_native_dialog.py` | Browse's file dialog: only for a browser on this machine (not through a proxy), each dialog program's command line taking the request as arguments only, a stand-in zenity's choice, cancel and error, one dialog at a time, the routes |
 | `test_quant.py` | small ComfyUI-style fp8 and int8/convrot files: loading, forward/backward parity, per-channel scale precision, LoRA gradients. With both Krea 2 Turbo files present, that int8_convrot and fp8_scaled agree layer by layer |
 | `test_moss.py` | the MOSS-Image DiT and sampling schedule against OpenMOSS's reference code (fetched from Hugging Face), the training noise sampler against the report's eq. (4), the clean-end share (the share drawn, out-of-reach shares, its settings), Base to train and SFT to preview in the download list and the profile's warnings |
+| `test_automagic.py` | Automagic v3: the vendored file matches ai-toolkit's, its learning rate adapting on a LoRA that learns, its saved state carrying the adapted rate, the trainer reporting that rate, the job settings it takes (its floor; no schedule or warmup) |
 | `test_muon.py` | Muon: Newton-Schulz flattening singular values, batched matrices as one at a time, steps against `torch.optim.Muon`'s update, AdamW for what isn't a matrix, its saved state, a LoRA learning with it, jobs taking it |
 | `test_qwen_image_2.py` | the Qwen-Image 2.1 DiT against the release's diffusers model (text-to-image, edits with one or two references, padded batches), the sampling schedule, reference sizing, batching of edit and text-to-image items |
 | `test_ltx2.py` | the LTX 2.5 driver on a tiny random DiT: training loss with and without audio, on images, image-to-video's clean first frame; sampling with every sampler and schedule; frame and sigma schedules, halo attention against diffusers' mask, the log-mel input. With the real files, that every tensor maps onto diffusers' modules |

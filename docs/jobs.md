@@ -103,8 +103,16 @@ precision; **Adafactor** keeps less; **Prodigy** finds its own learning rate
 moves every direction of the layer evenly, with 4 bytes of state a weight. Its
 steps are sized like AdamW's once AdamW has settled, so AdamW's learning rate is
 the place to start; early in a run it moves more slowly than AdamW at the same
-rate. MOSS-Image was pretrained with Muon. A finetune uses Adafactor or AdamW
-8-bit.
+rate. MOSS-Image was pretrained with Muon. **Automagic v3** (Ostris's, from
+ai-toolkit, where it's marked experimental) adapts its own learning rate: it
+raises the rate while each weight's updates keep pointing the same way and
+lowers it when they flip back and forth, one rate for the whole adapter.
+Learning rate is where it starts, **Lowest learning rate** is a floor under it
+(a tenth of the rate is a reasonable one; 1e-8, the default, is none), and the
+loss chart's learning rate is the one it has adapted to. It replaces the LR
+schedule and warmup, which New job hides for it. It keeps about 1 byte of state
+a weight. Continuing a job carries its adapted rate on, so editing Learning
+rate doesn't change it. A finetune uses Adafactor or AdamW 8-bit.
 
 ## Queue
 

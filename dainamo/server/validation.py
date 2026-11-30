@@ -57,8 +57,9 @@ def check_settings(s: dict, div: int, audio: bool = False, clean_share_modes: tu
             s[key] = bool(s[key])
     if s.get("auto_frames"):  # each clip at its own length: a clip trains at most the clip length, so the longest
         s["num_frames"] = MAX_FRAMES
-    if s.get("optimizer") not in (None, "adamw8bit", "adamw", "adafactor", "prodigy", "muon"):
+    if s.get("optimizer") not in (None, "adamw8bit", "adamw", "adafactor", "prodigy", "muon", "automagic3"):
         raise HTTPException(400, f"Unknown optimizer {s.get('optimizer')!r}")
+    check_automagic(s)
     check_network(s)
     s["sample_prompts"] = check_sample_prompts(s.get("sample_prompts", []), div, audio)
     check_refmod(s)  # first: a RefMod turns the slider, checkpoint picker and concept bleed off
@@ -68,6 +69,29 @@ def check_settings(s: dict, div: int, audio: bool = False, clean_share_modes: tu
     check_evaluation(s, div, audio)
     check_slider(s)
     return s
+
+
+AUTOMAGIC_MIN_LR = 1e-8  # Automagic v3's own floor: none to speak of
+
+
+def check_automagic(s: dict) -> None:
+    """Automagic v3 (``engine.automagic3``) adapts its learning rate from ``learning_rate``, never below ``min_lr``,
+    so a warmup and a schedule don't apply: a warmup would only lower where it starts. Without it, ``min_lr`` is
+    dropped."""
+    if s.get("optimizer") != "automagic3":
+        s.pop("min_lr", None)
+        return
+    v = s.get("min_lr")
+    if v in (None, ""):
+        v = AUTOMAGIC_MIN_LR
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Setting 'min_lr' must be a number")
+    if not 0 < v <= s["learning_rate"]:  # NaN fails too
+        raise HTTPException(400, f"The lowest learning rate ({v:g}) must be above 0 and at most the learning rate "
+                                 f"({s['learning_rate']:g})")
+    s.update(min_lr=v, warmup_steps=0, lr_scheduler="constant")
 
 
 # how often a job saves and samples, and how many saves it keeps: as New job starts them, for a job that leaves them

@@ -15,7 +15,7 @@ type S = Record<string, any>;
 
 const BASE_SETTINGS: S = {
   resolution: 1024, rank: 32, alpha: 32, dropout: 0, learning_rate: 1e-4, optimizer: "adamw8bit",
-  lr_scheduler: "constant", warmup_steps: 0, steps: 2000, batch_size: 1, grad_accum: 1, max_grad_norm: 1,
+  lr_scheduler: "constant", warmup_steps: 0, min_lr: 1e-8, steps: 2000, batch_size: 1, grad_accum: 1, max_grad_norm: 1,
   timestep_sampling: "shift", clean_share: 0, caption_dropout: 0.05, flip: false, seed: 42, weight_decay: 0,
   save_every: 250, keep_last: 4, sample_every: 250, sample_prompts: [], sample_width: 1024, sample_height: 1024,
   sample_seed: 42, sample_at_start: true, sample_at_end: true, likeness_enabled: true, gradient_checkpointing: true,
@@ -86,7 +86,8 @@ const INFO = {
   flip: "Also trains on a mirrored copy of each file, doubling the items. Leave it off for text, logos or subjects that aren't symmetrical.",
   swap: "Also trains on each song with its left and right channels swapped, doubling the items.",
   learningRate: "How big each update to the LoRA is. Too high and it overcooks (harsh, distorted samples) or falls apart; too low and it barely learns. The model's default is a good start.",
-  optimizer: "How each update is worked out. AdamW 8-bit is the usual choice; AdamW keeps its state in full precision and uses more memory; Adafactor uses less; Prodigy finds its own learning rate, so set Learning rate to 1. Muon evens out each update across a layer's directions; its steps are sized like AdamW's, so AdamW's learning rate is a starting point. MOSS-Image was pretrained with it.",
+  optimizer: "How each update is worked out. AdamW 8-bit is the usual choice; AdamW keeps its state in full precision and uses more memory; Adafactor uses less; Prodigy finds its own learning rate, so set Learning rate to 1. Muon evens out each update across a layer's directions; its steps are sized like AdamW's, so AdamW's learning rate is a starting point. MOSS-Image was pretrained with it. Automagic v3 (experimental, from ai-toolkit) adapts its own learning rate as it trains, raising it while updates keep pointing the same way and lowering it when they overshoot: Learning rate is where it starts, and the loss chart shows where it has got to. It keeps less state than AdamW 8-bit.",
+  minLr: "The lowest learning rate Automagic v3 may adapt down to. A tenth of the learning rate keeps it from slowing to a crawl; 1e-8 is no floor at all. Automagic sets the rate itself, so the LR schedule and warmup don't apply.",
   rank: "How many weights the LoRA has in each layer. Higher can learn finer detail, but makes a bigger file, uses a little more VRAM and overfits small datasets sooner. 16–32 suits most characters and styles.",
   alpha: "Scales the LoRA's effect by alpha ÷ rank: alpha equal to rank is a scale of 1, half of it halves the effective learning rate. If you change rank, change alpha with it to keep the same behaviour.",
   schedule: "How the learning rate changes over the steps. Constant keeps it the same; Cosine and Linear decay lower it to 0 by the last step, which settles the final checkpoints.",
@@ -389,6 +390,8 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
   const finetune = !refmod && !!family?.finetune && !!s.finetune_enabled;
   const slider = !refmod && !finetune && !!family?.sliders && !!s.slider_enabled;
   const lokr = !slider && !finetune && s.network_type === "lokr";
+  // Automagic v3 adapts its own learning rate, so it takes a floor instead of a schedule and warmup
+  const automagic = !finetune && s.optimizer === "automagic3";
   const kind: Kind = refmod ? "refmod" : finetune ? "finetune" : slider ? "slider" : lokr ? "lokr" : "lora";
   // masked loss is for image models (video and music models train on whole frames and songs); a slider learns from
   // its prompts, so neither masks nor the noise range and loss weighting apply to it
@@ -932,7 +935,7 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
                 <Sel label="Optimizer" info={INFO.finetuneOptimizer} v={finetuneOptimizer}
                   on={set("optimizer")} opts={FINETUNE_OPTIMIZERS} />
               ) : (
-                <Sel label="Optimizer" info={INFO.optimizer} v={s.optimizer} on={set("optimizer")} opts={[["adamw8bit", "AdamW 8-bit"], ["adamw", "AdamW"], ["adafactor", "Adafactor"], ["prodigy", "Prodigy (set LR to 1)"], ["muon", "Muon"]]} />
+                <Sel label="Optimizer" info={INFO.optimizer} v={s.optimizer} on={set("optimizer")} opts={[["adamw8bit", "AdamW 8-bit"], ["adamw", "AdamW"], ["adafactor", "Adafactor"], ["prodigy", "Prodigy (set LR to 1)"], ["muon", "Muon"], ["automagic3", "Automagic v3"]]} />
               )}
               {finetune ? null : lokr ? (
                 <Sel label="LoKr factor" v={String(s.lokr_factor)} on={(v) => set("lokr_factor")(Number(v))}
@@ -944,8 +947,14 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
                   <Num label="LoRA alpha" info={INFO.alpha} v={s.alpha} on={set("alpha")} min={1} />
                 </>
               )}
-              <Sel label="LR schedule" info={INFO.schedule} v={s.lr_scheduler} on={set("lr_scheduler")} opts={[["constant", "Constant"], ["cosine", "Cosine"], ["linear", "Linear decay"]]} />
-              <Num label="Warmup steps" info={INFO.warmup} v={s.warmup_steps} on={set("warmup_steps")} min={0} />
+              {automagic ? (
+                <Num label="Lowest learning rate" info={INFO.minLr} v={s.min_lr} on={set("min_lr")} step={0.00001} min={0} />
+              ) : (
+                <>
+                  <Sel label="LR schedule" info={INFO.schedule} v={s.lr_scheduler} on={set("lr_scheduler")} opts={[["constant", "Constant"], ["cosine", "Cosine"], ["linear", "Linear decay"]]} />
+                  <Num label="Warmup steps" info={INFO.warmup} v={s.warmup_steps} on={set("warmup_steps")} min={0} />
+                </>
+              )}
               <Num label="Batch size" info={INFO.batch} v={s.batch_size} on={set("batch_size")} min={1} />
             </div>
             {isVideo && (

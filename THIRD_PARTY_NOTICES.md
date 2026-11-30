@@ -13,6 +13,9 @@ Upstream: https://github.com/ostris/ai-toolkit
 - The Krea 2 prompt template, selected text-encoder layers and flow-matching
   schedule constants in `dainamo/engine/families/krea2/driver.py` follow
   ai-toolkit's `krea2` implementation.
+- `dainamo/engine/automagic3.py` — the Automagic v3 optimizer, copied unchanged
+  from `toolkit/optimizers/automagic3.py` (commit 4a7f285, 2026-11-10) below a
+  header saying where it is from.
 
 ```
 MIT License

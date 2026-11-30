@@ -320,7 +320,18 @@ class Trainer:
         if name == "muon":
             from .muon import Muon
             return Muon(params, lr=lr, weight_decay=wd)
+        if name == "automagic3":
+            # finds its own learning rate from ``lr``; not fused, so accumulation and clipping happen as usual
+            from .automagic3 import Automagic3
+            return Automagic3(params, lr=lr, min_lr=float(self.s.get("min_lr", 1e-8)), weight_decay=wd,
+                              fused=False)
         return torch.optim.AdamW(params, lr=lr, weight_decay=wd)
+
+    def current_lr(self, opt, sched) -> float:
+        """The learning rate the last step used: the schedule's, or the one Automagic v3 has adapted to."""
+        if hasattr(opt, "get_avg_learning_rate"):
+            return opt.get_avg_learning_rate()
+        return sched.get_last_lr()[0]
 
     def make_scheduler(self, opt):
         total = int(self.s["steps"])
@@ -1361,7 +1372,7 @@ class Trainer:
                 step_times.append(time.time() - ts)
                 step_times = step_times[-20:]
                 spi = sum(step_times) / len(step_times)
-                lr = sched.get_last_lr()[0]
+                lr = self.current_lr(opt, sched)
                 self.status.update(step=step, loss=round(loss_acc, 5), avg_loss=round(ema_loss, 5), lr=lr,
                                    it_per_sec=round(1 / spi, 3), eta_seconds=int(spi * (total - step)))
                 metrics.write(json.dumps({"step": step, "loss": loss_acc, "lr": lr}) + "\n")
