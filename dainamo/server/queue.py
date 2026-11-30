@@ -232,9 +232,12 @@ class Scheduler:
             notify.job_ended(job_id, status, code)
         return ended
 
-    def _launch(self):
+    @staticmethod
+    def _slots() -> dict:
+        """The queue's GPU slots as its settings and the jobs running make them: {mode, usable (the GPUs it uses),
+        per_gpu, cap (jobs at once), reserved (the GPU a Sandbox holds, if it holds one), load ({GPU: jobs running}),
+        running ([{id, name, assigned_gpu, pid}])}."""
         from . import sandbox as sbx
-        from .llama_server import llama
 
         q = db.get_settings()["queue"]
         mode = q.get("mode", "sequential")
@@ -247,28 +250,65 @@ class Scheduler:
         gpus = [g for g in gpus if g != reserved]
         per_gpu = 1 if mode == "sequential" else max(1, int(q.get("max_per_gpu", 1)))
         usable = gpus if mode == "parallel_multi" else gpus[:1]
-        total_cap = 1 if mode == "sequential" else per_gpu * len(usable)
-
-        running = db.query("SELECT id, assigned_gpu FROM jobs WHERE status IN ('running','stopping')")
-        if len(running) >= total_cap:
-            return
+        cap = 1 if mode == "sequential" else per_gpu * len(usable)
+        running = db.query("SELECT id, name, assigned_gpu, pid FROM jobs WHERE status IN ('running','stopping') "
+                           "ORDER BY started")
         load = {g: 0 for g in usable}
         for r in running:
-            if r["assigned_gpu"] in load:
-                load[r["assigned_gpu"]] += 1
-            elif r["assigned_gpu"] is not None:
+            if r["assigned_gpu"] is not None:
                 load[r["assigned_gpu"]] = load.get(r["assigned_gpu"], 0) + 1
+        return {"mode": mode, "usable": usable, "per_gpu": per_gpu, "cap": cap, "reserved": reserved, "load": load,
+                "running": running}
 
+    @staticmethod
+    def _pick(pin, slots: dict) -> int | None:
+        """The GPU a job pinned to ``pin`` ("auto", or a GPU's index) starts on with the slots as they are: its own
+        GPU, or the least busy the queue uses; None when that has no free slot (or the Sandbox holds it)."""
+        if pin not in (None, "", "auto"):
+            candidates = [int(pin)]
+        else:
+            candidates = sorted(slots["usable"], key=lambda g: slots["load"].get(g, 0))
+        candidates = [g for g in candidates if g != slots["reserved"]]
+        return next((g for g in candidates if slots["load"].get(g, 0) < slots["per_gpu"]), None)
+
+    def placement(self, pin, exclude: str | None = None) -> dict:
+        """Where a job pinned to ``pin`` would run were it added to the end of the queue now, the jobs queued ahead
+        of it placed first as ``_launch`` would place them (``exclude``: a job being edited, left out of them).
+        -> {gpu (None: none it may use), waits (no slot is free for it: it starts when a job finishes), beside (the
+        ids of the jobs that would be running on its GPU with it: running ones, and queued ones that start first)}.
+        A job that waits on a GPU shared by several starts when one of them finishes: ``beside`` leaves out the one
+        that started first, the likeliest to finish first; one queue at a time (sequential) has none beside it."""
+        sl = self._slots()
+        on = {g: [r["id"] for r in sl["running"] if r["assigned_gpu"] == g] for g in sl["load"]}
+        for job in db.query("SELECT id, gpu FROM jobs WHERE status='queued' ORDER BY position, created"):
+            if job["id"] == exclude or sum(sl["load"].values()) >= sl["cap"]:
+                continue
+            g = self._pick(job["gpu"], sl)
+            if g is not None:
+                sl["load"][g] = sl["load"].get(g, 0) + 1
+                on.setdefault(g, []).append(job["id"])
+        gpu = self._pick(pin, sl) if sum(sl["load"].values()) < sl["cap"] else None
+        if gpu is not None:
+            return {"gpu": gpu, "waits": False, "beside": on.get(gpu, [])}
+        if pin not in (None, "", "auto"):
+            gpu = int(pin)
+        elif sl["usable"]:
+            gpu = min(sl["usable"], key=lambda g: sl["load"].get(g, 0))
+        beside = [] if sl["mode"] == "sequential" else on.get(gpu, [])[1:]
+        return {"gpu": gpu, "waits": True, "beside": beside}
+
+    def _launch(self):
+        from . import sandbox as sbx
+        from .llama_server import llama
+
+        sl = self._slots()
+        if len(sl["running"]) >= sl["cap"]:
+            return
+        load = sl["load"]
         for job in db.query("SELECT * FROM jobs WHERE status='queued' ORDER BY position, created"):
-            if sum(load.values()) >= total_cap:
+            if sum(load.values()) >= sl["cap"]:
                 break
-            pin = job["gpu"]
-            if pin not in (None, "", "auto"):
-                candidates = [int(pin)]
-            else:
-                candidates = sorted(usable, key=lambda g: load.get(g, 0))
-            candidates = [g for g in candidates if g != reserved]
-            gpu = next((g for g in candidates if load.get(g, 0) < per_gpu), None)
+            gpu = self._pick(job["gpu"], sl)
             if gpu is None:  # pinned to a GPU that's busy or reserved: the next job in line goes first
                 continue
             if sbx.sandbox.occupies(gpu):  # it's the Sandbox's (one GPU, or the queue's only): it unloads first

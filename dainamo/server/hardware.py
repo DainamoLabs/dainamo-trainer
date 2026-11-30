@@ -50,6 +50,49 @@ def gpus() -> list[dict]:
         return found
 
 
+_proc_cache: tuple[float, list[dict] | None] = (0.0, None)
+
+
+def gpu_processes() -> list[dict] | None:
+    """[{pid, gpu (index), mib}] for each process holding memory on an NVIDIA GPU (a process on two GPUs is listed
+    for each); [] when none does. None when nvidia-smi can't say: no nvidia-smi, or a driver that doesn't report
+    each process's memory (Windows' WDDM mode). Graphics use (a desktop's) isn't listed: only GPU totals show it."""
+    global _proc_cache
+    with _gpu_lock:
+        at, cached = _proc_cache
+        if time.monotonic() - at < GPU_TTL:
+            return cached
+        found: list[dict] | None = []
+        try:
+            def query(*args):
+                return subprocess.run(["nvidia-smi", *args, "--format=csv,noheader,nounits"], capture_output=True,
+                                      text=True, timeout=5, stdin=subprocess.DEVNULL,
+                                      creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+
+            listed = query("--query-gpu=index,pci.bus_id")
+            apps = query("--query-compute-apps=pid,used_memory,gpu_bus_id")
+            if listed.returncode or apps.returncode:
+                raise subprocess.SubprocessError
+            index = {}
+            for line in listed.stdout.strip().splitlines():
+                fields = [x.strip() for x in line.split(",")]
+                if len(fields) == 2 and fields[0].isdigit():
+                    index[fields[1].lower()] = int(fields[0])
+            for line in apps.stdout.strip().splitlines():
+                fields = [x.strip() for x in line.split(",")]
+                if len(fields) != 3 or not fields[0].isdigit():
+                    continue
+                mib, gpu = _number(fields[1]), index.get(fields[2].lower())
+                if mib is None or gpu is None:  # "[N/A]": this driver doesn't report it
+                    found = None
+                    break
+                found.append({"pid": int(fields[0]), "gpu": gpu, "mib": mib})
+        except (OSError, subprocess.SubprocessError):
+            found = None
+        _proc_cache = (time.monotonic(), found)
+        return found
+
+
 def _number(v: str) -> int | None:
     try:
         return int(float(v))

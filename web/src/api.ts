@@ -52,6 +52,13 @@ export type FamilyWorkflow = Workflow & {
 
 // a value nvidia-smi doesn't report (a GPU without the sensor, or one sharing system memory) is null
 export type Gpu = { index: number; name: string; mem_used: number | null; mem_total: number | null; util: number | null; temp: number | null };
+// where a job would run were it queued now, and what of that GPU's memory would still be in use when it starts:
+// the jobs beside it (running, or queued ahead and starting first; each at the more of what it holds and its
+// projected peak) and other programs. waits: no slot is free, so it starts when a job finishes
+export type Placement = {
+  gpu: number | null; waits: boolean; total_gb: number | null; in_use_gb: number; other_gb: number;
+  beside: { id: string; name: string; gb: number; running: boolean }[]; per_process: boolean;
+};
 export type SystemRam = { total_gb: number; available_gb: number; used_gb: number };
 // the CPU's temperature is null where it isn't reported (Windows, or a Linux machine without the sensor driver)
 

@@ -16,14 +16,27 @@ Offloading saves little in training without gradient checkpointing.
 
 Dainamo projects the peak VRAM of each phase of the job (encoding captions and
 images, training steps, sampling) and compares the highest with the selected
-GPU (with "Auto", the smallest): in New job's **Memory estimate**, with each
+GPU (in the Sandbox with "Auto", the smallest): in New job's **Memory estimate**, with each
 phase under **Memory breakdown**, and next to the Sandbox's slider. **Fit to GPU** picks
 the lowest offload that fits, with about 0.75 GB to spare.
+
+New job compares it with the GPU the queue would start the job on were it added
+now (with "Auto", the one the queue picks), less what will still be in use
+there when it starts: in the parallel queue modes, the jobs that run beside it,
+each at what it holds or its projected peak, whichever is more (a job still
+loading holds less than it will), and other programs' use. The estimate then
+reads "/ 9.8 GB free" and says what holds the rest. The Sandbox and
+llama-server don't count, since they unload before a job starts on their GPU,
+and nor do jobs it waits for: one at a time (Sequential), it waits for the
+running job and then has the GPU to itself; on a GPU with no free slot, it's
+compared as if all but the job that started first were still running. This is
+checked every few seconds while the page is open. On Windows, where the driver
+doesn't say what each process holds, everything in use on the GPU counts.
 
 The projection reads tensor sizes from the model files' headers and adds each
 family's measured activation memory at the job's biggest step. On real runs it
 came within about 1 GB of nvidia-smi's peak, usually above. It assumes captions
-of about 256 tokens and no other programs on the GPU.
+of about 256 tokens.
 
 Dainamo also projects the most system RAM the job will hold, and warns when
 that's more than is free.

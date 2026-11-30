@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type Gpu, type SystemRam, type VramProjection } from "../api";
+import { api, type Gpu, type Placement, type SystemRam, type VramProjection } from "../api";
 import { Info } from "./ui";
 
 // Mirrors dainamo/engine/memory.py: blocks streamed at an offload %, and the GB of each phase.
@@ -56,7 +56,37 @@ export function useVramProjection(profileId: string | undefined, settings: Recor
   return proj;
 }
 
-export type GpuTarget = { label: string; totalGb: number } | null;
+/** The GPU a job is compared with: ``totalGb`` is the room it has there (the GPU's memory, less ``inUseGb`` that
+ * other jobs and programs will still hold when it starts, of the GPU's ``capacityGb``), ``inUse`` says what. */
+export type GpuTarget = { label: string; totalGb: number; capacityGb?: number; inUseGb?: number; inUse?: string } | null;
+
+function names(list: string[]): string {
+  return list.length <= 1 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+}
+
+/** What a placement says will be on the GPU when the job starts, in a sentence; "" when nothing is. */
+function inUseText(p: Placement): string {
+  const jobs = p.beside.map((b) => `${b.name} (${b.gb.toFixed(1)} GB${b.running ? "" : ", queued ahead"})`);
+  const other = p.other_gb >= 0.1 ? `${p.other_gb.toFixed(1)} GB by other programs` : "";
+  const what = [jobs.length ? `${names(jobs)}, which ${jobs.length === 1 ? "runs" : "run"} beside it` : "", other].filter(Boolean);
+  const start = p.waits ? "It waits for a running job to finish. " : "";
+  if (!what.length) return p.waits ? "It waits for the running job to finish, then has the GPU to itself." : "";
+  return `${start}${p.in_use_gb.toFixed(1)} GB of the GPU stays in use: ${names(what)}.`;
+}
+
+/** The GPU the queue would start the job on (``placement``), with the room left beside what stays on it; without a
+ * placement, the chosen GPU (or the smallest, for "auto"), all of it. */
+export function placedTarget(gpus: Gpu[] | undefined, chosen: string, placement: Placement | null): GpuTarget {
+  if (!placement || placement.gpu == null || placement.total_gb == null) return gpuTarget(gpus, chosen);
+  const g = (gpus || []).find((x) => x.index === placement.gpu);
+  const name = (g?.name || "").replace("NVIDIA GeForce ", "").replace("NVIDIA ", "");
+  const auto = chosen === "auto" || chosen === "";
+  return {
+    label: `GPU ${placement.gpu}${name ? ` · ${name}` : ""}${auto && (gpus || []).length > 1 ? " (where the queue would start it)" : ""}`,
+    totalGb: Math.max(0, placement.total_gb - placement.in_use_gb), capacityGb: placement.total_gb,
+    inUseGb: placement.in_use_gb, inUse: inUseText(placement),
+  };
+}
 
 /** The GPU a job or generation is compared against: the chosen one, else the smallest. */
 export function gpuTarget(gpus: Gpu[] | undefined, chosen: string | number | null | undefined): GpuTarget {
@@ -238,8 +268,9 @@ export function MemoryEstimate(props: OffloadProps & { noProfile?: boolean }) {
         : proj?.error ? <div className="validation warning">{proj.error}</div>
         : !proj ? <div className="help">Projecting VRAM…</div>
         : o.peak && <>
-          <div className={"mem-big " + o.state}>≈ {o.peak.total.toFixed(1)}<span>{o.total ? ` / ${Number(o.total.toFixed(1))} GB` : " GB"}</span></div>
+          <div className={"mem-big " + o.state}>≈ {o.peak.total.toFixed(1)}<span>{o.total ? ` / ${Number(o.total.toFixed(1))} GB${gpu?.inUseGb ? " free" : ""}` : " GB"}</span></div>
           <div className="muted small">Estimated peak{gpu ? ` · ${gpu.label}` : ""}{o.state === "over" ? " · won't fit" : o.state === "tight" ? " · tight" : ""}</div>
+          {gpu?.inUse && <div className="muted small">{gpu.inUse}</div>}
           {pct != null && (
             <div className="mem-meter">
               <div className={"progress " + o.state}><div style={{ width: `${Math.min(100, pct)}%` }} /></div>

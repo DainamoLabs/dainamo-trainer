@@ -2308,3 +2308,72 @@ def test_extra_layers_are_for_a_family_that_has_them_and_change_the_network(clie
     assert "extra_layers" not in client.get(f"/api/jobs/{jid}/config").json()["settings"]
     assert edit(extra_layers=True).status_code == 409
     assert edit(extra_layers=False).status_code == 200
+
+
+def test_new_job_sees_what_stays_on_the_gpu_it_would_start_on(client, tmp_path, monkeypatch):
+    """``/api/placement``: where the queue would start a job added now and the VRAM that would still be in use there:
+    a job running beside it at the more of what it holds and its projected peak, other programs' use, not the
+    Sandbox's (it unloads first) or a job it waits for (one job at a time)."""
+    from dainamo.server import db, hardware
+    from dainamo.server.queue import scheduler
+    from dainamo.server.routes import jobs as jobs_routes
+
+    monkeypatch.setattr(scheduler, "_launch", lambda: None)
+    pid = client.post("/api/profiles", json={"name": "pl", "family": "krea2", "data": {}}).json()["id"]
+    did = client.post("/api/datasets", json={"name": "pl", "path": str(tmp_path)}).json()["id"]
+    job1 = client.post("/api/jobs", json={"name": "Job1", "profile_id": pid, "datasets": [{"id": did}], "settings": {}}).json()["id"]
+    before = db.query("SELECT id, status FROM jobs WHERE status IN ('running','stopping','queued') AND id != ?", (job1,))
+    for j in before:  # other tests' jobs: out of the way
+        db.execute("UPDATE jobs SET status='stopped' WHERE id=?", (j["id"],))
+    db.execute("UPDATE jobs SET status='running', assigned_gpu=0, pid=4242, started=? WHERE id=?", (db.now(), job1))
+    gpus = [{"index": i, "name": "NVIDIA GeForce RTX 3090", "mem_used": used, "mem_total": 24576, "util": 0,
+             "temp": 40} for i, used in ((0, 15000), (1, 600))]
+    held = {"job1": 14 * 1024, "sandbox": 0}
+    monkeypatch.setattr(hardware, "gpus", lambda: gpus)
+    monkeypatch.setattr(hardware, "gpu_processes",
+                        lambda: [{"pid": 4242, "gpu": 0, "mib": held["job1"]}, {"pid": 777, "gpu": 0, "mib": held["sandbox"]}])
+    # the real ones: Job1's process (gone, so just its pid), and no projection for a model file that isn't there
+    assert jobs_routes._owners() == {4242: job1}
+    assert jobs_routes._projected_peak(db.query_one("SELECT * FROM jobs WHERE id=?", (job1,))) is None
+    monkeypatch.setattr(jobs_routes, "_owners", lambda: {4242: job1, 777: "service"})
+    monkeypatch.setattr(jobs_routes, "_projected_peak", lambda job: 12.0)
+
+    def place(mode, gpus=(0,), pin="auto"):
+        db.put_setting("queue", {"mode": mode, "gpus": list(gpus), "max_per_gpu": 2})
+        return client.get(f"/api/placement?gpu={pin}").json()
+
+    # one job at a time: it waits for Job1, then has the GPU but for the 0.6 GB other programs hold (15000 - 14336 MiB)
+    p = place("sequential")
+    assert (p["gpu"], p["waits"], p["beside"], p["other_gb"]) == (0, True, [], 0.65)
+    # two at once on GPU 0: Job1 stays beside it with what it holds (more than its projected 12 GB)
+    p = place("parallel_single")
+    assert (p["gpu"], p["waits"], [b["name"] for b in p["beside"]], p["beside"][0]["gb"]) == (0, False, ["Job1"], 14.0)
+    assert p["in_use_gb"] == 14.65 and p["total_gb"] == 24.0 and p["per_process"]
+    # still loading, Job1 holds less than it will: its projected peak counts
+    held["job1"] = 2 * 1024
+    assert place("parallel_single")["beside"][0]["gb"] == 12.0
+    held["job1"] = 14 * 1024
+    # the Sandbox on that GPU unloads before the job starts: its memory doesn't count
+    held["sandbox"] = 6 * 1024
+    gpus[0]["mem_used"] = 15000 + 6 * 1024
+    assert place("parallel_single")["in_use_gb"] == 14.65
+    # across both GPUs, "auto" starts it on the free one; pinned to GPU 0, beside Job1
+    p = place("parallel_multi", (0, 1))
+    assert (p["gpu"], p["waits"], p["beside"], p["in_use_gb"]) == (1, False, [], 0.59)
+    assert [b["name"] for b in place("parallel_multi", (0, 1), pin="0")["beside"]] == ["Job1"]
+    # a job queued ahead starts first, on the free GPU: auto then shares one with a job
+    job2 = client.post("/api/jobs", json={"name": "Job2", "profile_id": pid, "datasets": [{"id": did}], "settings": {}, "start": True}).json()["id"]
+    p = place("parallel_multi", (0, 1))
+    assert (p["gpu"], [(b["name"], b["running"]) for b in p["beside"]]) == (0, [("Job1", True)])
+    # ...unless it's the job being edited
+    db.put_setting("queue", {"mode": "parallel_multi", "gpus": [0, 1], "max_per_gpu": 1})
+    assert client.get(f"/api/placement?gpu=auto&job={job2}").json()["gpu"] == 1
+    # a driver that doesn't say what each process holds: everything in use now stays
+    monkeypatch.setattr(hardware, "gpu_processes", lambda: None)
+    db.put_setting("queue", {"mode": "parallel_single", "gpus": [0], "max_per_gpu": 3})
+    p = place("parallel_single")
+    assert not p["per_process"] and p["in_use_gb"] == round(gpus[0]["mem_used"] / 1024, 2)
+    for j in (job1, job2):
+        db.execute("UPDATE jobs SET status='stopped', pid=NULL WHERE id=?", (j,))
+    for j in before:
+        db.execute("UPDATE jobs SET status=? WHERE id=?", (j["status"], j["id"]))

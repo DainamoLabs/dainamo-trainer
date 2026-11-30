@@ -463,6 +463,105 @@ def estimate(body: EstimateIn):
         return {"error": f"Couldn't read the model files to project VRAM: {e}"}
 
 
+# a job's projected peak (GB), by job id: (its config as JSON, the peak; None when it can't be projected)
+_peaks: dict[str, tuple[str, float | None]] = {}
+
+
+def _projected_peak(job: dict) -> float | None:
+    """The VRAM a job's settings project at its peak, from its config (``engine.memory``), as New job projected it;
+    None when its model files can't be read."""
+    from ...engine import memory
+
+    cfg = job["config"] or {}
+    key = json.dumps(cfg, sort_keys=True)
+    if job["id"] in _peaks and _peaks[job["id"]][0] == key:
+        return _peaks[job["id"]][1]
+    peak = None
+    try:
+        F = get_family(cfg["family"])
+        prof = dict(cfg.get("profile") or {})
+        prof["diffusion_model"] = os.path.expanduser(str(prof.get("diffusion_model") or "").strip())
+        s = cfg.get("settings") or {}
+        if os.path.isfile(prof["diffusion_model"]):
+            video = "video" in F.info.media
+            datasets = [{"resolution": d.get("resolution") or s.get("resolution"), "video": video,
+                         "refs": len(d.get("sources") or [])} for d in cfg.get("datasets") or []]
+            p = memory.project(F, prof, {**s, "datasets": datasets}, "train")
+            if not p.get("error"):
+                peak = round(memory.peak_gb(p, memory.streamed_for(p, float(s.get("offload") or 0))), 2)
+    except Exception:  # a family or file this server can't read: no projection, but no failure either
+        peak = None
+    _peaks[job["id"]] = (key, peak)
+    return peak
+
+
+def _owners() -> dict[int, str]:
+    """{pid: what it is} for this server's processes that hold GPU memory: each running job's (and its children's,
+    by job id), and the Sandbox's and llama-server's ("service": they unload before a job starts on their GPU)."""
+    import psutil
+
+    from ..llama_server import llama
+    from ..sandbox import sandbox
+
+    def tree(pid):
+        try:
+            return [pid] + [c.pid for c in psutil.Process(pid).children(recursive=True)]
+        except psutil.Error:
+            return [pid]
+
+    owners = {}
+    for proc in (sandbox.proc, llama.proc):
+        if proc is not None and proc.poll() is None:
+            owners.update({p: "service" for p in tree(proc.pid)})
+    for j in db.query("SELECT id, pid FROM jobs WHERE status IN ('running','stopping') AND pid IS NOT NULL"):
+        owners.update({p: j["id"] for p in tree(j["pid"])})
+    return owners
+
+
+@router.get("/placement")
+def placement(gpu: str = "auto", job: str | None = None):
+    """Where a job would run were it added to the queue now (``Scheduler.placement``; ``job``: the one being edited)
+    and what of that GPU's memory would still be in use when it starts: the jobs beside it, each at the more of what
+    it holds now and its projected peak (one still loading holds less than it will), and other programs' use. The
+    Sandbox and llama-server unload before a job starts on their GPU, so they don't count; nor do jobs it waits for.
+    -> {gpu, waits, total_gb, in_use_gb, other_gb, beside: [{id, name, gb, running}], per_process} (``per_process``
+    false: the driver doesn't say what each process holds, so everything in use now counts, less nothing)."""
+    from .. import hardware
+
+    p = scheduler.placement(gpu, exclude=job)
+    info = next((g for g in hardware.gpus() if g["index"] == p["gpu"]), None)
+    out = {"gpu": p["gpu"], "waits": p["waits"], "total_gb": None, "in_use_gb": 0.0, "other_gb": 0.0, "beside": [],
+           "per_process": False}
+    if info is None or info["mem_total"] is None:
+        return out
+    live_gb = (info["mem_used"] or 0) / 1024
+    procs = hardware.gpu_processes()
+    held: dict[str, float] = {}  # GB each of this server's jobs holds on the GPU now
+    if procs is not None:
+        owners = _owners()
+        ours = 0.0
+        for pr in procs:
+            if pr["gpu"] == p["gpu"] and pr["pid"] in owners:
+                ours += pr["mib"] / 1024
+                if owners[pr["pid"]] != "service":
+                    held[owners[pr["pid"]]] = held.get(owners[pr["pid"]], 0.0) + pr["mib"] / 1024
+        other = max(0.0, live_gb - ours)
+    beside = []
+    for jid in p["beside"]:
+        j = db.query_one("SELECT id, name, status, config FROM jobs WHERE id=?", (jid,))
+        if j is None:
+            continue
+        j = {**j, "config": json.loads(j["config"]) if isinstance(j["config"], str) else j["config"]}
+        gb = max(held.get(jid, 0.0), _projected_peak(j) or 0.0)
+        beside.append({"id": jid, "name": j["name"], "gb": round(gb, 2), "running": j["status"] != "queued"})
+    staying = sum(b["gb"] for b in beside)
+    if procs is None:  # what's whose isn't known: what's in use now stays, or the jobs beside it, if they need more
+        other = max(0.0, live_gb - staying) if beside else (0.0 if p["waits"] else live_gb)
+    out.update(total_gb=round(info["mem_total"] / 1024, 2), other_gb=round(other, 2),
+               in_use_gb=round(other + staying, 2), beside=beside, per_process=procs is not None)
+    return out
+
+
 @router.get("/jobs/{jid}")
 def get_job(jid: str):
     """The job as the Queue lists it (``_job_summary``: its progress, recommendation, media, ...), with its config,

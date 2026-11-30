@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { go } from "../App";
-import { api, byFamily, type Dataset, type Family, type FamilySources, type Gpu, type JobDetail, type Profile, type SystemRam } from "../api";
+import { api, byFamily, type Dataset, type Family, type FamilySources, type Gpu, type JobDetail, type Placement, type Profile, type SystemRam } from "../api";
 import { type CheckPairs, CheckIssues, PairSummary, useDatasetCheck } from "../components/DatasetCheck";
 import { EVAL_DEFAULTS, EvalSettings, evalCost } from "../components/EvalSettings";
 import { LayoutButton, isCaption } from "../components/LayoutEditor";
@@ -9,7 +9,7 @@ import { REFMOD_CONCEPTS, REFMOD_INFO, RefModAbout, RefModEncoding, refLatentFra
 import { PairsDialog } from "../components/Pairs";
 import { IconPlay, IconPlus, IconSave, IconX } from "../components/icons";
 import { ConfirmDialog, ImagesInput, Info, Num, ProfileOptions, fmtSize, usePoll, useToast } from "../components/ui";
-import { MemoryEstimate, gpuTarget, useVramProjection } from "../components/Vram";
+import { MemoryEstimate, placedTarget, useVramProjection } from "../components/Vram";
 
 type S = Record<string, any>;
 
@@ -570,7 +570,10 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
     sample_prompts: settings.sample_prompts.map(({ width, height, frames, images }) => ({ prompt: "x", width, height, frames, images })),
     ...(isVideo ? { num_frames: clipFrames } : {}),
   }, "train");
-  const target = gpuTarget(sys?.gpus, gpu);
+  // where the queue would start it, and what will still be on that GPU then (jobs running beside it): checked
+  // every few seconds, as jobs start and finish
+  const [placement] = usePoll<Placement>(`/api/placement?gpu=${encodeURIComponent(gpu)}${edit ? `&job=${encodeURIComponent(edit.id)}` : ""}`, 5000, [gpu]);
+  const target = placedTarget(sys?.gpus, gpu, placement);
   // why the job can't be added yet
   const blocked = !profileId ? "Choose a profile to continue." : chosen.length === 0 && !slider ? "Choose at least one dataset to continue."
     : !sliderReady ? "Fill in the slider's prompts to continue."
