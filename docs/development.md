@@ -49,7 +49,7 @@ dainamo/
   assets/                 bundled copies of those for the families whose licenses allow it, and FLUX 3's upsampler prompts (see its README)
   server/
     app.py                FastAPI app: middleware, routers, the built web UI
-    routes/               the API, one module per area (system, profiles, models, datasets, clips, jobs, sandbox, refmods, upscale, similarity, llm, tools)
+    routes/               the API, one module per area (system, profiles, models, datasets, clips, jobs, presets, sandbox, refmods, upscale, similarity, llm, tools)
     validation.py         job settings checks
     db.py                 SQLite store and its schema migrations
     queue.py              job queue: launches training processes onto GPUs
@@ -130,6 +130,7 @@ only the header matters.
 | --- | --- |
 | `test_native_dialog.py` | Browse's file dialog: only for a browser on this machine (not through a proxy), each dialog program's command line taking the request as arguments only, a stand-in zenity's choice, cancel and error, one dialog at a time, the routes |
 | `test_quant.py` | small ComfyUI-style fp8 and int8/convrot files: loading, forward/backward parity, per-channel scale precision, LoRA gradients. With both Krea 2 Turbo files present, that int8_convrot and fp8_scaled agree layer by layer |
+| `test_presets.py` | presets: settings saved by name for a family, checked as a job's, without the job's subject or this machine's datasets; a job's settings saved; replacing a name only when asked; export and import (several at once, skipping what can't be imported, with the reason); a preset that no longer passes saying why |
 | `test_quiet_logs.py` | transformers' notice that an optional kernel package isn't installed is quieted, and its other warnings aren't |
 | `test_moss.py` | the MOSS-Image DiT and sampling schedule against OpenMOSS's reference code (fetched from Hugging Face), the training noise sampler against the report's eq. (4), the clean-end share (the share drawn, out-of-reach shares, its settings), Base to train and SFT to preview in the download list and the profile's warnings, the extra layers (every other Linear, for a LoRA or a LoKr, applied in full by the Sandbox) |
 | `test_automagic.py` | Automagic v3: the vendored file matches ai-toolkit's, its learning rate adapting on a LoRA that learns, its saved state carrying the adapted rate, the trainer reporting that rate, the job settings it takes (its floor; no schedule or warmup) |

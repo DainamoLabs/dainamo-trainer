@@ -236,6 +236,11 @@ MIGRATIONS: list = [
     lambda c: _add_caption_style(c, FLUX3_CAPTION_STYLE),
     # 6: the Ideogram 4 caption style, for caption styles saved before it was a default
     lambda c: _add_caption_style(c, IDEOGRAM4_CAPTION_STYLE),
+    # 7: presets: a job's settings saved by name, for one model family, to start new jobs from
+    """
+    CREATE TABLE IF NOT EXISTS presets (id TEXT PRIMARY KEY, name TEXT, family TEXT, profile_name TEXT,
+        settings TEXT, created REAL, updated REAL);
+    """,
 ]
 
 
@@ -332,7 +337,7 @@ def row(r: sqlite3.Row | None) -> dict | None:
     if r is None:
         return None
     d = dict(r)
-    for k in ("data", "config", "params", "outputs", "report", "caption_options"):
+    for k in ("data", "config", "params", "outputs", "report", "caption_options", "settings"):
         if k in d and isinstance(d[k], str):
             d[k] = json.loads(d[k])
     return d

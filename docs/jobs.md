@@ -127,6 +127,28 @@ schedule and warmup, which New job hides for it. It keeps about 1 byte of state
 a weight. Continuing a job carries its adapted rate on, so editing Learning
 rate doesn't change it. A finetune uses Adafactor or AdamW 8-bit.
 
+### Presets
+
+A preset is a job's settings saved by name, to start new jobs from. **Presets**
+at the top of New job saves the form's settings as one, and loads one: its
+settings replace the form's, while the job name, datasets and GPU stay. Each
+dataset takes the preset's resolution, flip and caption dropout (a preset keeps
+the first dataset's). A finished job's page has **Save as preset** too.
+
+- A preset is for one model family, so New job lists the ones for the chosen
+  profile's model. It notes the profile it was made with, but doesn't change
+  yours.
+- It leaves out the job's name, output name, datasets and GPU, and the sample
+  and slider prompts unless you tick **Include the sample prompts**.
+- Its settings are checked as a job's are when it's saved. A preset that
+  wouldn't make a job now (a setting Dainamo no longer takes) says why in the
+  list. A setting added to Dainamo since starts as a new job's would.
+- Saving a name the model's presets have already asks to replace it.
+- **Export** downloads a preset as a `.dainamo-preset.json` file, and
+  **Import** reads one or more on another machine. One for a model that
+  machine's Dainamo doesn't have, or that doesn't pass its checks, is skipped
+  with the reason. An imported name that's taken gets " (2)".
+
 ## Queue
 
 New jobs sit under **Ready to start** until you start them; a started job goes

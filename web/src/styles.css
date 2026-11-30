@@ -1353,3 +1353,10 @@ input[type="range"].player-seek:focus-visible { outline: 2px solid var(--accent-
 }
 .cap-layout { padding: 0 10px 8px; }
 .file-body .cap-layout { padding: 4px 0 0; }
+
+/* Presets dialog: one row a preset */
+.preset-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius); }
+.preset-list:empty { display: none; }
+.preset-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; }
+.preset-row + .preset-row { border-top: 1px solid var(--border); }
+.preset-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

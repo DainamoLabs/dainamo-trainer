@@ -483,6 +483,13 @@ export const api = {
 
 export const q = encodeURIComponent;
 
+// a job's settings saved by name for one model family (GET /api/presets): problem says why they wouldn't make a
+// job now ("" if they would); has_prompts, that they keep the sample (or slider) prompts
+export type Preset = {
+  id: string; name: string; family: string; family_label: string; profile_name: string; settings: Record<string, any>;
+  created: number; updated: number; problem: string; has_prompts: boolean;
+};
+
 // a dataset task going now (GET /api/tasks), for the top bar: what it is, the dataset whose page shows it, how far
 // it is (total 0: not counted)
 // eta_seconds: the time left, where the task works it out (captioning); null while it isn't known

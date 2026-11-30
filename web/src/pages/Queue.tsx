@@ -11,6 +11,7 @@ import { ExportJobDialog, ImportJobDialog } from "../components/JobTransfer";
 import { LikenessChart } from "../components/Likeness";
 import { LossChart, Spark, useMetrics } from "../components/LossChart";
 import { IconCamera, IconCheck, IconCopy, IconDatabase, IconDown, IconDownload, IconDrive, IconEdit, IconFile, IconFolder, IconImages, IconLayers, IconPlay, IconPlus, IconRefresh, IconRight, IconSave, IconServer, IconStop, IconTarget, IconTrash, IconUp, IconUpload } from "../components/icons";
+import { SavePreset } from "../components/Presets";
 import { AudioCard, ConfirmDialog, Empty, Lightbox, LoadError, Modal, SelectBar, StatusPill, fmtSize, someNames, usePoll, useSelection, useToast, type Selection } from "../components/ui";
 import { SamplesPanel } from "../components/Samples";
 import { Terminal } from "../components/Terminal";
@@ -467,6 +468,7 @@ function JobDetailView({ id, view, families }: { id: string; view?: string; fami
   const [evaluate, setEvaluate] = useState(false);
   const [extend, setExtend] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [presetting, setPresetting] = useState(false); // Save as preset open
   const [extractFrom, setExtractFrom] = useState<Checkpoint | null>(null);
   // the profile the job trained with, for Extract LoRA's other files (gone: only its checkpoints)
   const [profiles, , profilesErr] = usePoll<Profile[]>(extractFrom ? "/api/profiles" : null, 0);
@@ -550,6 +552,7 @@ function JobDetailView({ id, view, families }: { id: string; view?: string; fami
             <button className="btn" title="Change this job's settings" onClick={() => go("edit", job.id)}><IconEdit /> Edit</button>
           )}
           {!running && !extract && !merge && <button className="btn" onClick={() => cloneJob(job.id)}><IconCopy /> Duplicate</button>}
+          {!extract && !merge && <button className="btn" title="Keep this job's settings by name, to start new jobs from (New job's Presets)" onClick={() => setPresetting(true)}><IconSave /> Save as preset</button>}
           {!running && !["queued", "stopping"].includes(job.status) && (
             <button className="btn" title="Copy the job to a folder, to import on another machine" onClick={() => setExporting(true)}><IconDownload /> Export</button>
           )}
@@ -697,6 +700,11 @@ function JobDetailView({ id, view, families }: { id: string; view?: string; fami
             : finetune ? "Also delete its finetuned models and samples from disk" : "Also delete its LoRA checkpoints and samples from disk"} />
       )}
       {exporting && <ExportJobDialog job={job} onClose={() => setExporting(false)} />}
+      {presetting && (
+        <Modal title="Save as preset" onClose={() => setPresetting(false)}>
+          <SavePreset jobId={job.id} defaultName={job.name} onSaved={() => setPresetting(false)} />
+        </Modal>
+      )}
       {confirmRestart}
     </div>
   );

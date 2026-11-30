@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { go } from "../App";
-import { api, byFamily, type Dataset, type Family, type FamilySources, type Gpu, type JobDetail, type Placement, type Profile, type SystemRam } from "../api";
+import { api, byFamily, type Dataset, type Family, type FamilySources, type Gpu, type JobDetail, type Placement, type Preset, type Profile, type SystemRam } from "../api";
 import { type CheckPairs, CheckIssues, PairSummary, useDatasetCheck } from "../components/DatasetCheck";
 import { EVAL_DEFAULTS, EvalSettings, evalCost } from "../components/EvalSettings";
 import { LayoutButton, isCaption } from "../components/LayoutEditor";
 import { LIKENESS_INFO } from "../components/Likeness";
 import { REFMOD_CONCEPTS, REFMOD_INFO, RefModAbout, RefModEncoding, refLatentFrames, type RefModEncodingValues } from "../components/MakeRefMod";
 import { PairsDialog } from "../components/Pairs";
-import { IconPlay, IconPlus, IconSave, IconX } from "../components/icons";
+import { PresetsDialog } from "../components/Presets";
+import { IconLayers, IconPlay, IconPlus, IconSave, IconX } from "../components/icons";
 import { ConfirmDialog, ImagesInput, Info, Num, ProfileOptions, fmtSize, usePoll, useToast } from "../components/ui";
 import { MemoryEstimate, placedTarget, useVramProjection } from "../components/Vram";
 
@@ -348,6 +349,7 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
   // saving an edit that starts a job that has trained again from step 0: why, to confirm
   const [restartAsk, setRestartAsk] = useState("");
   const set = (k: string) => (v: any) => setS((x) => ({ ...x, [k]: v }));
+  const [presetsOpen, setPresetsOpen] = useState(false);
 
   const profile = profiles?.find((p) => p.id === profileId);
   const family = families.find((f) => f.id === profile?.family);
@@ -424,6 +426,23 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
       return { ...x, refmod_enabled: false, network_type: network, ...((x.network_type !== network || finetune) && x.learning_rate === from ? { learning_rate: rate } : {}),
         ...(to === "slider" ? { slider_enabled: true, ...SLIDER_DEFAULTS } : unslide) };
     });
+  };
+  // a preset's settings replace the form's, over New job's and the family's defaults (so a setting newer than the
+  // preset starts as a new job's would); the name, datasets and GPU stay. Its first dataset's resolution, flip and
+  // caption dropout go to every dataset, and its prompts, if it has them, replace the sample prompts
+  const applyPreset = (p: Preset) => {
+    const d = family?.training_defaults || {};
+    const sweep = [0.6, 0.8, 1, 1.2].map((x) => +(x * (family?.lora_strength || 1)).toFixed(2)).join(", ");
+    const merged: S = { ...BASE_SETTINGS, offload: 0, sweep_strengths: sweep, ...d, ...p.settings };
+    for (const k of ITS_OWN) if (!(k in p.settings)) merged[k] = s[k]; // the subject's stay unless it has its own
+    if (Array.isArray(merged.sweep_strengths)) merged.sweep_strengths = merged.sweep_strengths.join(", ");
+    if (Array.isArray(merged.slider_sample_strengths)) merged.slider_sample_strengths = merged.slider_sample_strengths.join(", ");
+    setS(merged);
+    setDsCards((cs) => cs.map((c) => ({ ...c, resolution: merged.resolution ?? c.resolution, flip: !!merged.flip,
+      caption_dropout: Number(merged.caption_dropout) || 0 })));
+    const promptCards = toCards(p.settings.sample_prompts);
+    if (promptCards.length) setCards(promptCards);
+    toast(`Loaded preset “${p.name}”${p.problem ? `: ${p.problem}` : ""}`, !!p.problem);
   };
   // what a dataset has that the model trains on (image models skip clips, music models everything but audio)
   // clips split from one video train once per epoch between them
@@ -612,7 +631,12 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
             <p>{refmod ? "Make a RefMod of your datasets and add it to the queue." : finetune ? "Configure a finetune of the whole model and add it to the queue." : "Configure a training run and add it to the queue."}</p>
           </div>
         )}
+        {family && <button className="btn" title={edit ? "Save these settings as a preset" : "Load saved settings, or save these"} onClick={() => setPresetsOpen(true)}><IconLayers /> Presets</button>}
       </div>
+      {presetsOpen && family && (
+        <PresetsDialog family={family.id} familyLabel={family.label} settings={settings} profileName={profile?.name}
+          onLoad={edit ? undefined : applyPreset} onClose={() => setPresetsOpen(false)} />
+      )}
 
       <div className="create-layout">
         <div className="create-main">

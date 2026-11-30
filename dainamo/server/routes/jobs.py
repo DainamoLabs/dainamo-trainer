@@ -148,15 +148,12 @@ def _defaults(info, given: dict, old: dict | None) -> dict:
     return out
 
 
-def _job_config(body: JobIn, old: dict | None = None) -> dict:
-    """A job's config (all but its id) from the Create Job form, checked and filled in. ``old``: the config of the
-    job being edited, whose datasets (and source and validation datasets) it keeps as they were if they've been
-    removed from Datasets since."""
-    kept = _kept_datasets(old or {})
-    prof = profile_or_404(body.profile_id)
-    Family = get_family(prof["family"])
+def checked_settings(Family, given: dict, old: dict | None = None) -> dict:
+    """``given`` (a job's settings, or a preset's) over what they start from (``_defaults``), checked for the model
+    family ``Family``: 400 with a readable message for a bad value or something the family doesn't do. ``old``: the
+    config of the job being edited."""
     audio = "audio" in Family.info.media
-    settings = check_settings({**_defaults(Family.info, body.settings, old), **body.settings},
+    settings = check_settings({**_defaults(Family.info, given, old), **given},
                               Family.bucket_divisibility, audio, Family.info.clean_share_modes)
     if settings["slider_enabled"] and not Family.info.sliders:
         raise HTTPException(400, f"{Family.info.label} can't train sliders yet")
@@ -169,6 +166,21 @@ def _job_config(body: JobIn, old: dict | None = None) -> dict:
         raise HTTPException(400, f"{Family.info.label} trains its blocks only: it has no other layers to add")
     if settings["finetune_enabled"] or settings["refmod_enabled"]:  # the whole model, or nothing, trains
         settings["extra_layers"] = False
+    modes = [m[0] for m in Family.info.timestep_modes]
+    if settings.get("timestep_sampling") not in modes:  # e.g. a Krea-only mode on a MOSS job
+        settings["timestep_sampling"] = Family.info.training_defaults.get("timestep_sampling", modes[0])
+    return settings
+
+
+def _job_config(body: JobIn, old: dict | None = None) -> dict:
+    """A job's config (all but its id) from the Create Job form, checked and filled in. ``old``: the config of the
+    job being edited, whose datasets (and source and validation datasets) it keeps as they were if they've been
+    removed from Datasets since."""
+    kept = _kept_datasets(old or {})
+    prof = profile_or_404(body.profile_id)
+    Family = get_family(prof["family"])
+    audio = "audio" in Family.info.media
+    settings = checked_settings(Family, body.settings, old)
     if not body.datasets and not settings["slider_enabled"]:  # a slider renders its own images without one
         raise HTTPException(400, "Select at least one dataset")
     # a slider learns from its prompts, and a RefMod encodes the files themselves
@@ -193,9 +205,6 @@ def _job_config(body: JobIn, old: dict | None = None) -> dict:
     if dsets and not audio:
         every = sorted({r for d in dsets for r in resolutions(d["resolution"])})
         settings["resolution"] = every[0] if len(every) == 1 else every
-    modes = [m[0] for m in Family.info.timestep_modes]
-    if settings.get("timestep_sampling") not in modes:  # e.g. a Krea-only mode on a MOSS job
-        settings["timestep_sampling"] = Family.info.training_defaults.get("timestep_sampling", modes[0])
     if body.gpu not in ("auto", "") and not body.gpu.isdigit():
         raise HTTPException(400, f"Invalid GPU {body.gpu!r}")
     val_dsets = []
