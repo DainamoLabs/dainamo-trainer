@@ -20,12 +20,14 @@ LLM = {"endpoint": "http://llm/v1", "model": "", "api_key": "", "max_tokens": 30
 
 def server(*replies):
     """A client whose server gives ``replies`` in turn (a dict is a whole response, an int an error status, a
-    string a finished reply), and the request bodies it got."""
+    string a finished reply, an httpx.Response itself), and the request bodies it got."""
     got, queue = [], list(replies)
 
     def handle(request):
         got.append(json.loads(request.content))
         reply = queue.pop(0)
+        if isinstance(reply, httpx.Response):
+            return reply
         if isinstance(reply, int):
             return httpx.Response(reply, json={"error": {"code": reply, "message": "the request exceeds the "
                                                          "available context size, try increasing it"}})
@@ -72,8 +74,12 @@ def test_empty_or_still_cut_off_replies_are_errors():
         ask(client)
     # a reasoning model that spent all of it thinking
     client, _ = server(cut_off("", 300, reasoning_content="hmm"), cut_off("", 1200, reasoning_content="hmm..."))
-    with pytest.raises(RuntimeError, match="all of them spent thinking"):
+    with pytest.raises(RuntimeError, match="still thinking after 1200 tokens.*asked not to think.*Instruct version"):
         ask(client)
+    # one let to think is told how to stop it
+    client, _ = server(cut_off("", 300, reasoning_content="hmm"), cut_off("", 1200, reasoning_content="hmm..."))
+    with pytest.raises(RuntimeError, match="still thinking after 1200 tokens.*turn off Let the model think"):
+        captioner._ask({**LLM, "max_tokens": 300, "thinking": True}, client, "x", [])
     # at the most Settings allows, there's no room to give
     client, got = server(cut_off("A cat", captioner.MAX_TOKENS))
     with pytest.raises(RuntimeError, match="cut off"):
@@ -229,3 +235,51 @@ def test_a_caption_run_reports_the_time_left_as_it_goes(tmp_path, monkeypatch):
             time.sleep(0.01)
         captioner.caption_jobs.pop("ds-eta", None)
     assert job.done == 4 and job.to_json()["eta_seconds"] is None
+
+
+def test_a_reasoning_model_is_asked_not_to_think_unless_let(monkeypatch):
+    """Without Let the model think, each request asks the chat template not to think (llama.cpp, vLLM and
+    Dainamo's text encoder honour it); with it, nothing is asked."""
+    monkeypatch.setattr(captioner, "_refused_no_thinking", set())
+    client, got = server("A cat on a mat.")
+    assert ask(client) == "A cat on a mat."
+    assert got[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    client, got = server("A cat on a mat.")
+    captioner._ask({**LLM, "thinking": True}, client, "x", [])
+    assert "chat_template_kwargs" not in got[0]
+
+
+def test_a_server_that_refuses_the_request_not_to_think_is_asked_without_it(monkeypatch):
+    """An API that refuses fields it doesn't know gets the same request without it, and from then on; an error that
+    isn't about it still comes back as the server's."""
+    monkeypatch.setattr(captioner, "_refused_no_thinking", set())
+    refused = {"error": {"message": "Unrecognized request argument supplied: chat_template_kwargs"}}
+    client, got = server(httpx.Response(400, json=refused), "A cat on a mat.", "A dog.")
+    assert ask(client) == "A cat on a mat."
+    assert ["chat_template_kwargs" in g for g in got] == [True, False]
+    assert ask(client) == "A dog." and "chat_template_kwargs" not in got[2]  # remembered
+    monkeypatch.setattr(captioner, "_refused_no_thinking", set())
+    client, got = server(400)  # an error about something else isn't asked again
+    with pytest.raises(httpx.HTTPStatusError, match="answered 400: the request exceeds"):
+        ask(client)
+    assert len(got) == 1 and captioner._refused_no_thinking == set()
+    client, got = server(httpx.Response(400, json=refused), 400)  # refused either way: the server's own error
+    with pytest.raises(httpx.HTTPStatusError, match="answered 400: the request exceeds"):
+        ask(client)
+    assert captioner._refused_no_thinking == set()
+
+
+def test_the_setting_is_kept_and_starts_off(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from dainamo.server import db
+    from dainamo.server.app import app
+
+    assert db.DEFAULT_SETTINGS["captioner"]["thinking"] is False
+    with TestClient(app) as c:
+        cap = c.get("/api/settings").json()["captioner"]
+        try:
+            r = c.put("/api/settings", json={"captioner": {**cap, "thinking": True}})
+            assert r.status_code == 200 and c.get("/api/settings").json()["captioner"]["thinking"] is True
+        finally:
+            c.put("/api/settings", json={"captioner": cap})

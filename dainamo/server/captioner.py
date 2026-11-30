@@ -28,6 +28,11 @@ FPS = 24  # clips are trained at 24 fps: "the first N frames" is the first N / 2
 FALLBACK_CODES = (400, 413, 422, 500)  # how servers refuse several images in one message
 MAX_TOKENS = 8192  # the most Settings allows
 RETRY_ROOM = 4  # a reply cut off at max_tokens is asked for again with this many times the room
+# asks a reasoning model not to think (llama.cpp, vLLM and SGLang pass it to the chat template, as Dainamo's own
+# text encoder server does): a caption needs none, and at a caption's low temperature thinking tends to go round in
+# circles until it fills the room
+NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
+_refused_no_thinking: set[str] = set()  # endpoints that answered an error to it: asked without it since
 CAPTION_TIMEOUT = 300  # seconds a caption may take
 ETA_WINDOW = 10  # the time left is worked out from the last this many files' times
 
@@ -98,6 +103,13 @@ def _server_error(r: httpx.Response) -> str:
     return " ".join(str(msg or r.text or r.reason_phrase).split())[:300]
 
 
+def _about_no_thinking(r: httpx.Response) -> bool:
+    """Whether an error is about ``NO_THINKING`` (OpenAI: "Unrecognized request argument supplied:
+    chat_template_kwargs"; a strict server names the field), not something else about the request."""
+    text = r.text.lower()
+    return "chat_template_kwargs" in text or "enable_thinking" in text
+
+
 def strip_thinking(text: str) -> str:
     """A reply without a reasoning model's thinking: a <think> block, or what comes before a lone </think>
     (Qwen3-style templates open the block in the prompt). Thinking that never finished leaves nothing."""
@@ -108,17 +120,25 @@ def strip_thinking(text: str) -> str:
 
 def chat(llm: dict, client: httpx.Client, messages: list[dict], max_tokens: int, temperature: float,
          **extra) -> str:
-    """The text of the LLM's reply (``llm``: endpoint, model, api_key), without its thinking. A reply cut off at
-    ``max_tokens`` (a reasoning model's thinking can use all of it) is asked for again with ``RETRY_ROOM``
-    times the room. Raises httpx.HTTPStatusError with the server's own message, or RuntimeError when the
-    reply is empty or still cut off."""
+    """The text of the LLM's reply (``llm``: endpoint, model, api_key, thinking), without its thinking. Unless
+    ``llm["thinking"]``, a reasoning model is asked not to think (``NO_THINKING``); a server that answers that with an
+    error naming it is asked again without it, and from then on. A reply cut off at ``max_tokens`` is asked for again with
+    ``RETRY_ROOM`` times the room. Raises httpx.HTTPStatusError with the server's own message, or RuntimeError
+    when the reply is empty or still cut off."""
     headers = {"Authorization": f"Bearer {llm['api_key']}"} if llm.get("api_key") else {}
+    url = llm["endpoint"].rstrip("/") + "/chat/completions"
     tries = [max_tokens] + ([min(MAX_TOKENS, max_tokens * RETRY_ROOM)] if max_tokens < MAX_TOKENS else [])
     for room in tries:
         body = {"messages": messages, "max_tokens": room, "temperature": temperature, **extra}
         if llm.get("model"):
             body["model"] = llm["model"]
-        r = client.post(llm["endpoint"].rstrip("/") + "/chat/completions", json=body, headers=headers)
+        asked = not llm.get("thinking") and url not in _refused_no_thinking
+        r = client.post(url, json={**NO_THINKING, **body} if asked else body, headers=headers)
+        if asked and r.status_code in (400, 422) and _about_no_thinking(r):  # an API refusing fields it doesn't know
+            again = client.post(url, json=body, headers=headers)
+            if again.status_code < 400:
+                _refused_no_thinking.add(url)
+            r = again
         if r.status_code >= 400:
             raise httpx.HTTPStatusError(f"the LLM server answered {r.status_code}: {_server_error(r)}",
                                         request=r.request, response=r)
@@ -138,9 +158,16 @@ def chat(llm: dict, client: httpx.Client, messages: list[dict], max_tokens: int,
                                + ": give the server a larger context, or send fewer frames")
     thinking = not text and (message.get("reasoning_content") or message.get("reasoning") or "<think>" in
                              (message.get("content") or ""))
-    raise RuntimeError(f"the reply was cut off at {room} tokens"
-                       + (", all of them spent thinking" if thinking else "")
-                       + ": raise Max tokens in Settings")
+    if not thinking:
+        raise RuntimeError(f"the reply was cut off at {room} tokens: raise Max tokens in Settings")
+    # more room rarely helps: a caption takes a few hundred tokens, so thinking that fills thousands is going round
+    # in circles
+    if llm.get("thinking"):
+        raise RuntimeError(f"the model was still thinking after {room} tokens, without an answer (a reasoning model "
+                           "going round in circles): turn off Let the model think in Settings")
+    raise RuntimeError(f"the model was still thinking after {room} tokens, without an answer, though it was asked "
+                       "not to think (a thinking-only model, or a server that ignores the request): use the model's "
+                       "Instruct version, or start llama-server with --reasoning-budget 0")
 
 
 def style_config(captioner: dict, style: dict) -> dict:

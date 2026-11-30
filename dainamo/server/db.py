@@ -181,6 +181,7 @@ DEFAULT_SETTINGS = {
         "temperature": 0.2,
         "video_frames": 6,
         "video_mode": "frames",  # clips go as separate frames, or "sheet": one numbered grid (one-image models)
+        "thinking": False,  # a reasoning model may think before it answers (captions and prompt enhancing)
         # who answers: "server" (the endpoint above, a server you run), "llama" or "encoder" (run by Dainamo)
         "provider": "server",
     },

@@ -243,6 +243,7 @@ def put_settings(body: dict):
                 raise HTTPException(400, "Frames per clip must be a number")
             if not 1 <= v["video_frames"] <= 16:
                 raise HTTPException(400, "Frames per clip must be 1–16")
+            v["thinking"] = bool(v.get("thinking", False))
         if k == "speech":
             if v.get("model") not in WHISPER_MODELS:
                 raise HTTPException(400, f"Unknown Whisper model {v.get('model')!r}")

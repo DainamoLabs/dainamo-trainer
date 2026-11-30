@@ -33,6 +33,7 @@ const PROVIDERS: { id: CaptionProvider; label: string; desc: string }[] = [
 const INFO = {
   maxPerGpu: "How many jobs may train on one GPU at the same time, in the parallel modes. Each needs its own VRAM, so raise it only for small jobs.",
   ctxSize: "How many tokens llama-server keeps room for: the prompt, the images and the reply together. More uses more memory.",
+  thinking: "For a reasoning model (Qwen3-VL Thinking, Qwen3.5 and the like): let it think before it answers, for captions and Enhance prompt. Off, it's asked not to (llama.cpp, vLLM and Dainamo's own text encoder do as asked), which makes each caption several times faster; a caption doesn't need it. On, raise Temperature to about 0.6: at a caption's 0.2 a thinking model tends to go round in circles until it runs out of tokens.",
   maxTokens: "The longest caption, in tokens (a token is about three quarters of a word). A reply cut off at this is asked for again with four times the room.",
   temperature: "How varied the wording is. Low keeps captions steady and literal; higher adds variety but more mistakes. About 0.2 suits captions.",
   framesPerClip: "How many frames of each clip the model sees, spread across it. More shows more of what happens, but each caption takes longer.",
@@ -545,6 +546,8 @@ export default function SettingsPage({ gpus, auth, onSignOut }: { gpus: Gpu[]; a
               <div className="row"><button className="btn" onClick={runTest}>Test connection</button>{test && <span className="small muted">{test}</span>}</div>
             </>
           )}
+          <label className="check"><input type="checkbox" checked={!!s.captioner.thinking} onChange={(e) => setC({ thinking: e.target.checked })} />
+            Let the model think<Info text={INFO.thinking} /></label>
           <CaptionStyles value={s.caption_styles} onChange={(v) => setS({ ...s, caption_styles: v })} provider={s.captioner} />
           <div className="field">
             <span>Video clips</span>

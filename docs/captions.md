@@ -137,6 +137,18 @@ numbers aren't equal.
 Auto-Caption and the Sandbox's Enhance prompt use the vision LLM chosen in
 **Settings → Caption provider**.
 
+**Let the model think** is off by default: a reasoning model (Qwen3-VL
+Thinking, Qwen3.5 and the like) is asked not to think before it answers
+(`chat_template_kwargs: {"enable_thinking": false}`, which llama.cpp, vLLM and
+Dainamo's text encoder honour; a server that refuses the field is asked without
+it). A caption doesn't need the thinking, and each one is several times faster
+without it. At a caption's low temperature, a thinking model also tends to go
+round in circles until it runs out of tokens; more Max tokens rarely helps. If
+yours thinks anyway (a thinking-only model, or a server that ignores the
+request), the error says so: use the model's Instruct version, or start
+llama-server with `--reasoning-budget 0` (for the llama.cpp provider, in its
+extra arguments). Turned on, raise Temperature to about 0.6.
+
 ### llama.cpp
 
 Dainamo runs llama.cpp's `llama-server`. Choose the program (blank uses the one

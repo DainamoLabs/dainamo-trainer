@@ -381,6 +381,8 @@ export type Settings = {
     temperature: number;
     video_frames: number;
     video_mode: "frames" | "sheet";
+    /** A reasoning model may think before it answers; off, it's asked not to. */
+    thinking: boolean;
     /** Who answers Auto-Caption and Enhance prompt: a server the user runs (``endpoint``), or one Dainamo runs. */
     provider: CaptionProvider;
   };
