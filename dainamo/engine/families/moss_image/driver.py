@@ -146,6 +146,13 @@ class MossImageDriver(FamilyDriver):
             ("uniform", "Uniform"),
         ],
         clean_share_modes=["pretrain"],
+        extra_layers={
+            "label": "Also train the text projection and modulation",
+            "help": "Trains the layers outside the 42 blocks too: the text projection that "
+                    "prepares the prompt, the time embedding and the modulation every block shares, and the "
+                    "input and output layers (about 7% more weights). Untested whether it helps: it may hold a "
+                    "concept or style a little sooner, and may make the LoRA combine less well with others.",
+        },
         sliders=True,
         # 5.1B weights: 10.2 GB in bf16, with Adafactor's factored state beside them
         finetune={"learning_rate": 1e-5, "optimizer": "adafactor", "keep_last": 2},
@@ -155,6 +162,9 @@ class MossImageDriver(FamilyDriver):
     caption_tokens = MAX_TEXT_TOKENS
     block_list = "layers"
     lora_targets = ["layers.*.proj.*"]
+    # every other Linear of the DiT (the names ComfyUI's MOSS-Image model has, so its loader maps them as they are)
+    extra_lora_targets = ["text_embedder.*", "time_embedding.*", "shared_block_modulation", "video_embedder",
+                          "video_head_modulation", "final_linear_video"]
     memory = MemoryProfile(saved=6_300, full=273_000, work=377_000, infer=195_000,
                            vae_encode=(0.1e9, 2_580), vae_decode=(0.1e9, 3_860))
     lora_metadata = {"modelspec.architecture": "moss-image/lora", "dainamo.family": "moss_image"}

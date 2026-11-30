@@ -516,7 +516,7 @@ class Trainer:
         d, s = self.driver, self.s
         if self.preview is None:
             model, swapper = d.load_preview_model()
-            net = LoRANetwork(model, d.lora_targets, int(s["rank"]), float(s["alpha"]), kind=network.kind,
+            net = LoRANetwork(model, d.adapter_targets(s), int(s["rank"]), float(s["alpha"]), kind=network.kind,
                               factor=network.factor)
             net.to(self.device, torch.float32)
             self.preview = (model, net, swapper)
@@ -840,12 +840,13 @@ class Trainer:
         """The job's LoRA on ``model`` (zero, so the base model, until trained or loaded), with the
         profile's training adapter attached."""
         s = self.s
-        network = LoRANetwork(model, driver.lora_targets, int(s["rank"]), float(s["alpha"]),
+        network = LoRANetwork(model, driver.adapter_targets(s), int(s["rank"]), float(s["alpha"]),
                               float(s.get("dropout", 0.0)), kind=s.get("network_type") or "lora",
                               factor=int(s.get("lokr_factor", -1)))
         network.to(self.device, torch.float32)
         what = f"LoKr (factor {network.factor})" if network.kind == "lokr" else "LoRA"
-        self.log(f"{what}: {len(network.modules)} layers, {network.num_parameters() / 1e6:.1f}M trainable params")
+        extra = " (the blocks and the layers outside them)" if s.get("extra_layers") else ""
+        self.log(f"{what}: {len(network.modules)} layers{extra}, {network.num_parameters() / 1e6:.1f}M trainable params")
         adapter = (self.job["profile"].get("training_adapter") or "").strip()
         if adapter:
             self.log(f"Attaching training adapter {adapter}")

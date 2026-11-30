@@ -164,6 +164,11 @@ def _job_config(body: JobIn, old: dict | None = None) -> dict:
         raise HTTPException(400, f"{Family.info.label} doesn't make RefMods (MiniMax H3 does)")
     if settings["finetune_enabled"] and not Family.info.finetune:
         raise HTTPException(400, f"{Family.info.label} can't be finetuned yet")
+    settings["extra_layers"] = bool(settings.get("extra_layers"))  # off unless a job turns it on
+    if settings["extra_layers"] and not Family.extra_lora_targets:
+        raise HTTPException(400, f"{Family.info.label} trains its blocks only: it has no other layers to add")
+    if settings["finetune_enabled"] or settings["refmod_enabled"]:  # the whole model, or nothing, trains
+        settings["extra_layers"] = False
     if not body.datasets and not settings["slider_enabled"]:  # a slider renders its own images without one
         raise HTTPException(400, "Select at least one dataset")
     # a slider learns from its prompts, and a RefMod encodes the files themselves
@@ -281,8 +286,8 @@ def _restart_reason(key: str) -> str | None:
     """Why a job that has trained can't change setting ``key`` and carry on from its last save, if it can't: its
     saved LoRA and optimizer state wouldn't fit another network or optimizer, and a slider would learn something
     else. (What the checkpoint picker and concept bleed score: ``_restart_reasons``.)"""
-    if key in ("network_type", "rank", "alpha", "lokr_factor"):
-        return "the network (LoRA or LoKr, rank, alpha)"
+    if key in ("network_type", "rank", "alpha", "lokr_factor", "extra_layers"):
+        return "the network (LoRA or LoKr, rank, alpha, the layers it trains)"
     if key == "optimizer":
         return "the optimizer"
     if key.startswith("slider_") and key != "slider_sample_strengths":
@@ -305,7 +310,7 @@ def _restart_reasons(old: dict, new: dict) -> list[str]:
     ``_restart_reason`` names, or what the checkpoint picker or concept bleed scores while it's on (settings
     ``old`` doesn't have, from before they existed, aren't compared; it trained without masked loss, EMA, a noise
     range or loss weighting, so those are their defaults)."""
-    o, n = {**LOSS_AND_EMA_DEFAULTS, **old.get("settings", {})}, new["settings"]
+    o, n = {**LOSS_AND_EMA_DEFAULTS, "extra_layers": False, **old.get("settings", {})}, new["settings"]
     reasons = [] if _same_model(old, new) else ["the model"]
     if bool(o.get("refmod_enabled")) != bool(n.get("refmod_enabled")):
         reasons.append("what it makes (a LoRA or a RefMod)")

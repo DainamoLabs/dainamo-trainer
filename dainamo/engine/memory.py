@@ -362,7 +362,7 @@ def project(driver_cls, profile: dict, settings: dict, kind: str = "train") -> d
                 notes.append("The model file is quantized: its layers are expanded to bf16 to train, so its rounding "
                              "is trained in. The bf16 release trains better.")
         else:
-            params = lora_params(shapes, driver_cls.lora_targets, rank, net, int(settings.get("lokr_factor", -1) or -1))
+            params = lora_params(shapes, driver_cls.adapter_targets(settings), rank, net, int(settings.get("lokr_factor", -1) or -1))
             name = "LoKr" if net == "lokr" else "LoRA"
             # fp32 weights and gradients, plus the adapter; EMA keeps an fp32 average beside them (``engine.ema``)
             ema = params * 4 if settings.get("ema_enabled") else 0
@@ -554,7 +554,7 @@ def _project_audio(driver_cls, settings, kind, phases, notes, resident, blocks, 
         batch = int(settings.get("batch_size", 1) or 1)
         rank = int(settings.get("rank", 32) or 32)
         net = settings.get("network_type") or "lora"
-        params = lora_params(shapes, driver_cls.lora_targets, rank, net, int(settings.get("lokr_factor", -1) or -1))
+        params = lora_params(shapes, driver_cls.adapter_targets(settings), rank, net, int(settings.get("lokr_factor", -1) or -1))
         name = "LoKr" if net == "lokr" else "LoRA"
         lora = params * 8 + adapter
         opt = params * OPTIMIZER_BYTES.get(settings.get("optimizer", "adamw8bit"), 8)

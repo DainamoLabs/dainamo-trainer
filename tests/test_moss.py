@@ -20,7 +20,7 @@ from dainamo.engine.families.moss_image.driver import (
     sampling_sigmas, unpack_latents,
 )
 from dainamo.engine.families.moss_image.model import MossConfig, MossImageDiT
-from dainamo.engine.lora import LoRANetwork
+from dainamo.engine.lora import AdapterStack, LoRANetwork
 
 
 @pytest.fixture(scope="module")
@@ -143,6 +143,46 @@ def test_lora_on_fused_qkv_and_comfy_hints_skipped(tmp_path):
     assert all(p.grad is not None and p.grad.abs().sum() > 0 for p in net.parameters())
     keys = net.state_dict()
     assert "diffusion_model.layers.0.proj.qkv.lora_A.weight" in keys
+
+
+def test_extra_layers_add_every_other_linear_of_the_dit_for_a_lora_or_a_lokr():
+    """With ``extra_layers`` on, an adapter trains every Linear of the DiT, saved under the module names ComfyUI's
+    MOSS-Image model has (its loader maps ``diffusion_model.<module>`` as it is); off, only the blocks'."""
+    from dainamo.engine.families.moss_image.driver import MossImageDriver
+
+    assert MossImageDriver.adapter_targets({}) == ["layers.*.proj.*"]
+    assert MossImageDriver.info.extra_layers and MossImageDriver.info.to_json()["extra_layers"]["label"]
+    linears = {n for n, m in MossImageDiT(MossConfig(**SMALL)).named_modules() if isinstance(m, torch.nn.Linear)}
+    extra = {"text_embedder.proj", "time_embedding.0", "time_embedding.2", "shared_block_modulation", "video_embedder",
+             "video_head_modulation", "final_linear_video"} | {
+        f"text_embedder.blocks.{i}.{p}" for i in range(2) for p in ("qkv", "proj", "ffn_gate", "ffn_up", "ffn_down")}
+    assert {n for n in linears if not n.startswith("layers.")} == extra
+    for kind in ("lora", "lokr"):
+        torch.manual_seed(0)
+        model = MossImageDiT(MossConfig(**SMALL))
+        model.compute_dtype = torch.float32
+        net = LoRANetwork(model, MossImageDriver.adapter_targets({"extra_layers": True}), rank=4, alpha=4, kind=kind,
+                          factor=4)
+        assert set(net.modules) == linears
+        for m in net.modules.values():  # as if trained: every layer changes something
+            torch.nn.init.normal_(m.trainable()[1], std=0.01)
+        model(torch.randn(1, 128, 4, 4), torch.tensor([500.0]), [torch.randn(5, SMALL["text_dim"])]).square().mean().backward()
+        assert all(p.grad is not None and p.grad.abs().sum() > 0 for p in net.parameters()), kind
+        saved = {k.rsplit(".", 2)[0] if kind == "lora" else k.rsplit(".", 1)[0] for k in net.state_dict()
+                 if not k.endswith(".alpha")}
+        assert {f"diffusion_model.{n}" for n in extra} <= saved, kind
+        # the Sandbox applies every layer of the file: the same output as the trained adapter's
+        args = (torch.randn(1, 128, 4, 4), torch.tensor([300.0]), [torch.randn(5, SMALL["text_dim"])])
+        with torch.no_grad():
+            want = model(*args)
+            fresh = MossImageDiT(MossConfig(**SMALL))
+            fresh.load_state_dict({k.replace(".base.", "."): v for k, v in model.state_dict().items()
+                                   if not any(a in k for a in (".lora_", ".lokr_"))})
+            fresh.compute_dtype = torch.float32
+            stack = AdapterStack(fresh, torch.device("cpu"), torch.float32)
+            report = stack.set([("x", net.state_dict(dtype=torch.float32), 1.0)])
+            assert report[0]["matched"] == report[0]["total"] == len(linears), kind
+            assert torch.allclose(fresh(*args), want, atol=1e-5), kind
 
 
 # --- the clean-end share ---------------------------------------------------------------------------------------------

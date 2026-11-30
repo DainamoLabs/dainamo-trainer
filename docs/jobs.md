@@ -95,6 +95,19 @@ LoRA may learn faster at 30–40%; a style may not need it. The log says where
 the curve moved to. The noise range then narrows the curve as it does any
 other.
 
+### Layers outside the blocks
+
+**Also train the text projection and modulation** (MOSS-Image, under
+Training) has a LoRA or LoKr train every layer of the model, not only its 42
+blocks: the text projection that prepares the prompt (a layer and two small
+blocks), the time embedding and the modulation every block shares, and the
+input and output layers. That's about 7% more weights. ai-toolkit trains these
+by default; Dainamo doesn't, and it isn't known whether they help. They may
+hold a concept or style a little sooner, and, since the modulation reaches
+every block at once, make the LoRA combine less well with others or at lower
+strengths. The file loads in ComfyUI's LoRA loader and the Sandbox like any
+other. Turning it on or off once a job has trained starts it again.
+
 ### Optimizers
 
 **AdamW 8-bit** is the usual choice. **AdamW** keeps its state in full
@@ -171,8 +184,8 @@ trained, anything can change. After that, it carries on from its last save with
 the changes: datasets, clip length, resolution, batch size, learning rate and
 schedule, steps, samples, memory settings, masked loss, EMA weights, the noise
 range and loss weighting. EMA turned on part way averages from the weights at
-that point. The model, network (LoRA or LoKr, rank, alpha, or a finetune),
-optimizer and slider can't change, since the saved state wouldn't fit them.
+that point. The model, network (LoRA or LoKr, rank, alpha, the layers it
+trains, or a finetune), optimizer and slider can't change, since the saved state wouldn't fit them.
 While the checkpoint picker or concept bleed is on, what it scores can't change
 either (for the picker: datasets, resolution, clip length, seed, timestep
 sampling, noise range and masked loss). Changing one of these restarts the job

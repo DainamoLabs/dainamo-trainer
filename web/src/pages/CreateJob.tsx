@@ -23,6 +23,7 @@ const BASE_SETTINGS: S = {
   low_vram: false, // stream the text encoder's layers from system RAM too
   // the adapter trained: a LoRA (rank, alpha) or a LoKr (lokr_factor); or the whole model (families with info.finetune)
   network_type: "lora", lokr_factor: 16, finetune_enabled: false,
+  extra_layers: false, // also the layers outside the repeated blocks (families with info.extra_layers)
   // masked loss (image families): the loss counts where each image's mask (_masks/<name>.png) is white, and
   // elsewhere at mask_min_weight
   masked_loss: false, mask_min_weight: 0.1,
@@ -392,6 +393,9 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
   const lokr = !slider && !finetune && s.network_type === "lokr";
   // Automagic v3 adapts its own learning rate, so it takes a floor instead of a schedule and warmup
   const automagic = !finetune && s.optimizer === "automagic3";
+  // the family's layers outside its blocks, which an adapter can train too (null: it has none to add)
+  const extraLayers = !refmod && !finetune ? family?.extra_layers ?? null : null;
+  const extra = !!extraLayers && !!s.extra_layers;
   const kind: Kind = refmod ? "refmod" : finetune ? "finetune" : slider ? "slider" : lokr ? "lokr" : "lora";
   // masked loss is for image models (video and music models train on whole frames and songs); a slider learns from
   // its prompts, so neither masks nor the noise range and loss weighting apply to it
@@ -496,7 +500,7 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
   const first = chosen[0];
   const settings = {
     ...s, sample_prompts: fromCards(cards), slider_enabled: slider, network_type: lokr ? "lokr" : "lora", grad_accum: accum,
-    refmod_enabled: refmod, finetune_enabled: finetune, ...(refmod ? { picker_enabled: false, bleed_enabled: false } : {}),
+    refmod_enabled: refmod, finetune_enabled: finetune, extra_layers: extra, ...(refmod ? { picker_enabled: false, bleed_enabled: false } : {}),
     masked_loss: maskable && !!s.masked_loss, ema_enabled: ema,
     ...(slider ? { loss_weighting: "none" } : {}),  // a slider's loss is its own, in the noise range
     ...(finetune ? { bleed_enabled: false, sweep_enabled: false, optimizer: finetuneOptimizer } : {}),
@@ -956,6 +960,14 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
                 </>
               )}
               <Num label="Batch size" info={INFO.batch} v={s.batch_size} on={set("batch_size")} min={1} />
+              {extraLayers && (
+                <div className="field">
+                  <span>Layers</span>
+                  <label className="check">
+                    <input type="checkbox" checked={extra} onChange={(e) => set("extra_layers")(e.target.checked)} /> {extraLayers.label}<Info text={extraLayers.help} />
+                  </label>
+                </div>
+              )}
             </div>
             {isVideo && (
               <div className="grid cols-4" style={{ marginTop: 16 }}>
@@ -1204,7 +1216,8 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
             {slider && <div className="kv"><span>Train</span><span>Slider</span></div>}
             <div className="kv"><span>{finetune ? "Train" : "Network"}</span><span>{finetune
               ? `Whole model${vram && !vram.error && vram.adapter_params ? ` · ${(vram.adapter_params / 1e9).toFixed(2)}B weights` : ""}`
-              : lokr ? `LoKr · Factor ${s.lokr_factor === -1 ? "auto" : s.lokr_factor}` : `LoRA · Rank ${s.rank}`}</span></div>
+              : (lokr ? `LoKr · Factor ${s.lokr_factor === -1 ? "auto" : s.lokr_factor}` : `LoRA · Rank ${s.rank}`)
+                + (extra ? " · all layers" : "")}</span></div>
             {vram && !vram.error && vram.adapter_params > 0 && (
               <div className="kv"><span>Output size</span><span>≈ {finetune ? `${saveGb.toFixed(1)} GB` : `${Math.round((vram.adapter_params * 2) / 1e6)} MB`}</span></div>
             )}

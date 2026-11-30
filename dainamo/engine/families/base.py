@@ -169,6 +169,9 @@ class FamilyInfo:
     # the timestep modes whose distribution a job's "clean-end share" reshapes (``settings.clean_share``: the percent
     # of steps drawn below noise 0.5, the curve's width kept); []: the family doesn't take one
     clean_share_modes: list[str] = field(default_factory=list)
+    # an adapter can also train the layers outside the repeated blocks (``FamilyDriver.extra_lora_targets``), which a
+    # job turns on with ``settings.extra_layers``: {"label", "help"} for New job's switch; None: it can't
+    extra_layers: dict[str, str] | None = None
 
     def to_json(self) -> dict:
         return {
@@ -188,6 +191,7 @@ class FamilyInfo:
             "sources": self.sources,
             "caption_format": self.caption_format,
             "clean_share_modes": self.clean_share_modes,
+            "extra_layers": self.extra_layers,
         }
 
 
@@ -226,6 +230,8 @@ class FamilyDriver:
     bucket_divisibility: int = 16
     # fnmatch patterns of Linear module names to train
     lora_targets: list[str] = []
+    # and those a job's ``extra_layers`` adds (``FamilyInfo.extra_layers`` describes them)
+    extra_lora_targets: list[str] = []
     # video families: snaps a requested clip length to a frame count the VAE accepts
     snap_frames = None
     latent_frames = None  # video families: a clip's frames -> its latent frames (the VAE's compression in time)
@@ -328,6 +334,12 @@ class FamilyDriver:
 
     def check_transformer_state(self, path: str, loaded) -> None:
         """Adjust or reject the loaded diffusion-model tensors before they're assigned."""
+
+    @classmethod
+    def adapter_targets(cls, settings: dict) -> list[str]:
+        """The layers a job's adapter trains: ``lora_targets``, and ``extra_lora_targets`` with ``extra_layers`` on."""
+        extra = cls.extra_lora_targets if settings.get("extra_layers") else []
+        return list(cls.lora_targets) + list(extra)
 
     @classmethod
     def sequence_tokens(cls, width: int, height: int, frames: int = 1) -> int:

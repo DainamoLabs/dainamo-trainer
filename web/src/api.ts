@@ -30,6 +30,9 @@ export type Family = {
   caption_format: string;
   // the timestep modes a job's clean-end share (settings.clean_share) reshapes; []: it doesn't take one
   clean_share_modes: string[];
+  // an adapter can also train the layers outside the repeated blocks (settings.extra_layers): New job's switch; null:
+  // it can't
+  extra_layers: { label: string; help: string } | null;
 };
 
 // label: one source dataset ("Source dataset"); noun: one of its images ("source image"); variants: the profile

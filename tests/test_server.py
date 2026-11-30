@@ -789,7 +789,7 @@ def test_editing_a_job(client, tmp_path, monkeypatch):
     # another network can't carry on from the saved one: it starts again from step 0, once that's confirmed
     r = edit({"rank": 32, "optimizer": "adamw"})
     assert r.status_code == 409
-    assert "network (LoRA or LoKr, rank, alpha) and the optimizer" in r.json()["detail"] and "1200 steps" in r.json()["detail"]
+    assert "network (LoRA or LoKr, rank, alpha, the layers it trains) and the optimizer" in r.json()["detail"] and "1200 steps" in r.json()["detail"]
     assert client.get(f"/api/jobs/{jid}/config").json()["settings"]["rank"] == 16
     r = edit({"rank": 32}, restart=True)
     assert r.status_code == 200 and r.json()["status"] == "queued"
@@ -2258,3 +2258,53 @@ def test_the_layout_editor_checks_an_ideogram4_caption(client):
     plain = client.post("/api/captions/check", json={"text": "A cat in a room"}).json()
     assert plain["tidy"] is None and plain["problems"]
     assert client.post("/api/captions/check", json={"text": "x", "format": "yaml"}).status_code == 400
+
+
+def test_extra_layers_are_for_a_family_that_has_them_and_change_the_network(client, tmp_path, monkeypatch):
+    """``extra_layers``: an adapter of MOSS-Image can train its layers outside the blocks too; Krea 2 has none to
+    add. Off unless a job turns it on, off for a finetune, and turned on or off once a job has trained, a restart (its
+    saved LoRA has other layers), also for a job from before the switch, which trained without them."""
+    import json
+
+    from dainamo.server import db
+    from dainamo.server.queue import job_dir, scheduler
+
+    monkeypatch.setattr(scheduler, "_launch", lambda: None)
+    moss = client.post("/api/profiles", json={"name": "xl moss", "family": "moss_image", "data": {}}).json()["id"]
+    krea = client.post("/api/profiles", json={"name": "xl krea", "family": "krea2", "data": {}}).json()["id"]
+    did = client.post("/api/datasets", json={"name": "xl", "path": str(tmp_path)}).json()["id"]
+
+    def create(pid, **settings):
+        return client.post("/api/jobs", json={"name": "xl", "profile_id": pid, "datasets": [{"id": did}],
+                                              "settings": settings})
+
+    r = create(krea, extra_layers=True)
+    assert r.status_code == 400 and "no other layers" in r.json()["detail"]
+    assert create(krea).json()["config"]["settings"]["extra_layers"] is False
+    assert create(moss, extra_layers=True).json()["config"]["settings"]["extra_layers"] is True
+    ft = create(moss, extra_layers=True, finetune_enabled=True, optimizer="adafactor").json()
+    assert ft["config"]["settings"]["extra_layers"] is False
+
+    jid = create(moss).json()["id"]
+    d = job_dir(jid)
+    os.makedirs(os.path.join(d, "state"))
+    open(os.path.join(d, "state", "last.pt"), "wb").close()
+    with open(os.path.join(d, "status.json"), "w") as f:
+        json.dump({"phase": "stopped", "step": 100}, f)
+    db.execute("UPDATE jobs SET status='stopped' WHERE id=?", (jid,))
+
+    def edit(**settings):
+        cfg = client.get(f"/api/jobs/{jid}/config").json()
+        return client.put(f"/api/jobs/{jid}", json={"name": cfg["name"], "profile_id": moss, "gpu": "auto",
+                                                    "datasets": [{"id": did}], "settings": {**cfg["settings"], **settings}})
+
+    assert edit().status_code == 200
+    r = edit(extra_layers=True)
+    assert r.status_code == 409 and "the layers it trains" in r.json()["detail"]
+    # a job from before the switch trained without the extra layers
+    cfg = client.get(f"/api/jobs/{jid}/config").json()
+    cfg["settings"].pop("extra_layers")
+    db.execute("UPDATE jobs SET config=? WHERE id=?", (json.dumps(cfg), jid))
+    assert "extra_layers" not in client.get(f"/api/jobs/{jid}/config").json()["settings"]
+    assert edit(extra_layers=True).status_code == 409
+    assert edit(extra_layers=False).status_code == 200
