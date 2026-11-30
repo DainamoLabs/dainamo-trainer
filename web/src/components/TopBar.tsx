@@ -79,7 +79,8 @@ export function TopBar({ tab, arg, jobs, gpus, ram, waiting, ready = 0, tasks }:
   const failed = !job && broke && seen !== broke.id ? broke : null;
   const failedAt = failed && `${failed.status === "failed" ? "Failed" : "Interrupted"}${failed.progress.step ? ` at step ${failed.progress.step.toLocaleString()}` : ""}`;
   const task = tasks[0];
-  const taskMeta = task && [task.dataset, task.total ? `${task.done.toLocaleString()} / ${task.total.toLocaleString()}` : ""].filter(Boolean).join(" · ");
+  const taskMeta = task && [task.dataset, task.total ? `${task.done.toLocaleString()} / ${task.total.toLocaleString()}` : "",
+    fmtLeft(task.eta_seconds)].filter(Boolean).join(" · ");
 
   return (
     <header className="topbar">

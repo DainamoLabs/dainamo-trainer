@@ -26,6 +26,11 @@ the dataset's trigger word, and changing it there doesn't change the dataset's.
 
 Each dataset remembers the settings it was last captioned with.
 
+While it runs, its progress shows the time left (also in the top bar), once the
+first file is done: the files left at the pace of the last 10. Transcribing
+speech, which comes first, shows its own; captioning's follows once its first
+file is captioned.
+
 A caption cut off at **Max tokens** (600 by default, in Settings, or the caption
 style's own) is retried with four times the room. A caption that comes back
 empty, still cut off, or cut short by a full context is never saved: the file is

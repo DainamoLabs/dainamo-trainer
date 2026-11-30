@@ -164,3 +164,68 @@ def test_an_ideogram4_reply_becomes_a_json_caption_with_the_trigger(tmp_path, mo
     assert c["compositional_deconstruction"]["elements"][1]["text"] == "MAT\nCO" and caption.problems(written) == []
     assert not (tmp_path / "b.txt").exists() and "isn't a JSON caption" in job.errors[0]
     assert captioner.finish_caption("A cat.", "") == "A cat."
+
+
+def test_the_time_left_counts_the_files_left_at_the_recent_files_pace():
+    """``CaptionJob.eta``: the files left at the average of the last ``ETA_WINDOW`` files' times, less what the file
+    going has had (so it counts down between files); none until a file is timed, while the model starts, or once
+    it's over. Transcribing counts its own clips."""
+    job = captioner.CaptionJob.__new__(captioner.CaptionJob)
+    job.running, job.phase, job.done, job.total, job.heard, job.to_hear = True, "captioning", 3, 10, 0, 0
+    job.times, job.item_started = [], None
+    assert job.eta() is None  # nothing timed yet
+    job.times = [100.0] * 5 + [4.0, 6.0, 4.0, 6.0, 4.0, 6.0, 4.0, 6.0, 4.0, 6.0]  # the last 10 average 5 s
+    assert job.eta() == 35.0  # 7 left, none going
+    job.item_started = 1000.0
+    assert job.eta(now=1002.0) == 33.0  # 6 after the one going, which has 3 s of its 5 to go
+    assert job.eta(now=1009.0) == 30.0  # it's taking longer than most: the rest still count
+    job.phase = "starting"
+    assert job.eta() is None
+    job.phase, job.heard, job.to_hear, job.times, job.item_started = "transcribing", 1, 3, [20.0], None
+    assert job.eta() == 40.0
+    job.running = False
+    assert job.eta() is None
+
+
+def test_a_caption_run_reports_the_time_left_as_it_goes(tmp_path, monkeypatch):
+    """A run whose model takes a moment a file: the status and the top bar's task have the time left once the
+    first file is done, and none when it's over."""
+    import threading
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from dainamo.server.app import app
+
+    for i in range(4):
+        Image.new("RGB", (32, 32)).save(tmp_path / f"{i}.png")
+    gate = threading.Event()
+
+    def slow(f, *a, **k):
+        if f.endswith("2.png"):
+            gate.wait(5)  # holds the third file, so the status can be read mid-run
+        else:
+            time.sleep(0.05)
+        return "a picture"
+
+    monkeypatch.setattr(captioner, "caption_file", slow)
+    job = captioner.CaptionJob({"path": str(tmp_path)}, dict(LLM), overwrite=True, trigger="")
+    for _ in range(300):
+        if job.done == 2:
+            break
+        time.sleep(0.01)
+    s = job.to_json()
+    assert s["running"] and s["done"] == 2 and s["eta_seconds"] is not None and 0 <= s["eta_seconds"] < 1
+    captioner.caption_jobs["ds-eta"] = job
+    try:
+        with TestClient(app) as c:
+            task = next(t for t in c.get("/api/tasks").json() if t["dataset_id"] == "ds-eta")
+        assert task["kind"] == "caption" and task["eta_seconds"] is not None
+    finally:
+        gate.set()
+        for _ in range(300):
+            if not job.running:
+                break
+            time.sleep(0.01)
+        captioner.caption_jobs.pop("ds-eta", None)
+    assert job.done == 4 and job.to_json()["eta_seconds"] is None

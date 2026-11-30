@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, byFamily, fmtClock, q, type Family, type Profile } from "../api";
+import { api, byFamily, fmtClock, fmtLeft, q, type Family, type Profile } from "../api";
 import { IconCheck, IconDown, IconDownload, IconFile, IconFolder, IconAlert, IconLeft, IconMore, IconMute, IconPause, IconPlayFill, IconRight, IconUp, IconVolume, IconX } from "./icons";
 
 /** A profile <select>'s options, under a heading per family. */
@@ -105,10 +105,11 @@ export function LoadError({ what, error, onRetry }: { what: string; error: strin
  * is and its current file or message, with Cancel while it runs (``cancelLabel`` when Cancel isn't what it does);
  * when it's over, what it did, any errors and (with ``onDismiss``) a way to put it away. ``done``/``total`` show as
  * "3 / 10" after the label and fill the bar, ``pct`` fills it when there's no count, and neither shows it busy.
+ * ``eta``: seconds left, shown after the count while it runs ("· 2m 5s left"; null: not known yet).
  * A failed Cancel is toasted. ``actions``: more buttons, beside Cancel. ``bar``: the progress bar shows (by default
  * while it runs; a paused download's shows where it stopped). */
-export function TaskProgress({ icon, label, done, total, pct, detail, running, bar = running, onCancel, cancelLabel = "Cancel", onDismiss, errors, actions, className }: {
-  icon?: React.ReactNode; label: React.ReactNode; done?: number; total?: number; pct?: number | null; detail?: React.ReactNode;
+export function TaskProgress({ icon, label, done, total, pct, eta, detail, running, bar = running, onCancel, cancelLabel = "Cancel", onDismiss, errors, actions, className }: {
+  icon?: React.ReactNode; label: React.ReactNode; done?: number; total?: number; pct?: number | null; eta?: number | null; detail?: React.ReactNode;
   running: boolean; bar?: boolean; onCancel?: () => Promise<unknown> | void; cancelLabel?: string; onDismiss?: () => void; errors?: string[];
   actions?: React.ReactNode; className?: string;
 }) {
@@ -128,6 +129,7 @@ export function TaskProgress({ icon, label, done, total, pct, detail, running, b
         {icon && <span className="task-icon" aria-hidden="true">{icon}</span>}
         <span className="task-text">
           {label}{counted && running ? ` ${done!.toLocaleString()} / ${total!.toLocaleString()}` : ""}
+          {running && eta != null && <span className="muted"> · {fmtLeft(eta)}</span>}
           {detail && <span className="faint"> {detail}</span>}
         </span>
         <span className="spacer" />

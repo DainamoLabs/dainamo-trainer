@@ -36,6 +36,7 @@ type YtdlpInfo = { installed: boolean; version: string | null; current: boolean;
 type CapStatus = {
   running: boolean; total: number; done: number; errors: string[]; current?: string;
   phase?: "starting" | "transcribing" | "captioning"; heard?: number; to_hear?: number; message?: string;
+  eta_seconds?: number | null; // the time left in the phase going, once a file has been timed
 };
 
 function NewDataset({ onClose, onCreated }: { onClose: () => void; onCreated: (d: Dataset) => void }) {
@@ -604,6 +605,7 @@ function DatasetDetail({ id, families }: { id: string; families: Family[] }) {
               : cap.phase === "starting" ? cap.message || "Starting the caption model" : "Captioning"}
             done={cap.phase === "transcribing" ? cap.heard : cap.phase === "starting" ? undefined : cap.done}
             total={cap.phase === "transcribing" ? cap.to_hear : cap.phase === "starting" ? undefined : cap.total}
+            eta={cap.eta_seconds}
             detail={cap.running && cap.phase !== "starting" ? (cap.phase === "transcribing" ? cap.message : cap.current) : undefined}
             onCancel={() => api.del(`/api/datasets/${id}/autocaption`)} />
         )}

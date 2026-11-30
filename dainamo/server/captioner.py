@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 
 import httpx
@@ -28,6 +29,7 @@ FALLBACK_CODES = (400, 413, 422, 500)  # how servers refuse several images in on
 MAX_TOKENS = 8192  # the most Settings allows
 RETRY_ROOM = 4  # a reply cut off at max_tokens is asked for again with this many times the room
 CAPTION_TIMEOUT = 300  # seconds a caption may take
+ETA_WINDOW = 10  # the time left is worked out from the last this many files' times
 
 
 def _encode_image(img: Image.Image, max_side: int = 1024) -> str:
@@ -291,12 +293,35 @@ class CaptionJob:
         self.cancelled = False
         self.current = ""
         self.proc: subprocess.Popen | None = None
+        # how long each file took in this phase (the model's answer, or Whisper's), and when the one going began
+        self.times: list[float] = []
+        self.item_started: float | None = None
         threading.Thread(target=self._run, daemon=True).start()
 
     def to_json(self) -> dict:
         return {"total": self.total, "done": self.done, "errors": self.errors[-20:], "running": self.running,
                 "current": os.path.basename(self.current), "phase": self.phase, "heard": self.heard,
-                "to_hear": self.to_hear, "message": self.message}
+                "to_hear": self.to_hear, "message": self.message, "eta_seconds": self.eta()}
+
+    def eta(self, now: float | None = None) -> float | None:
+        """Seconds until the phase going (captioning, or transcribing before it) is done: the files left at the
+        average of the last ``ETA_WINDOW`` files' times, less what the one going has had, so it counts down between
+        files. None until a file has been timed, and while the caption model starts."""
+        if not self.running or not self.times or self.phase not in ("captioning", "transcribing"):
+            return None
+        done, total = (self.heard, self.to_hear) if self.phase == "transcribing" else (self.done, self.total)
+        left = total - done
+        if left <= 0:
+            return 0.0
+        recent = self.times[-ETA_WINDOW:]
+        per = sum(recent) / len(recent)
+        going = (now if now is not None else time.monotonic()) - self.item_started if self.item_started else 0.0
+        return round((left - 1) * per + max(0.0, per - going), 1) if self.item_started else round(left * per, 1)
+
+    def _timed(self, began: float) -> None:
+        """A file is done: its time counts toward the time left."""
+        self.times.append(time.monotonic() - began)
+        self.item_started = None
 
     def cancel(self):
         self.cancelled = True
@@ -318,6 +343,7 @@ class CaptionJob:
                 contextlib.nullcontext(self.cfg)
             with llm as cfg, httpx.Client(timeout=CAPTION_TIMEOUT) as client:
                 self.phase, self.message = "captioning", ""
+                self.times, self.item_started = [], None  # Whisper's times aren't the caption model's
                 for f in files:
                     if self.cancelled:
                         break
@@ -325,10 +351,12 @@ class CaptionJob:
                     if not self.overwrite and read_caption(f):  # captioned by hand since the run began: kept
                         self.done += 1
                         continue
+                    began = self.item_started = time.monotonic()
                     try:
                         reply = caption_file(f, cfg, client, self.span, heard.get(f))
                         cap = apply_trigger(finish_caption(reply, cfg.get("format", "")), self.trigger)
                         if not self.overwrite and read_caption(f):  # or while the LLM wrote this one
+                            self._timed(began)
                             self.done += 1
                             continue
                         with open(caption_path(f), "w", encoding="utf-8") as fh:
@@ -341,6 +369,7 @@ class CaptionJob:
                         self.errors.append(f"{os.path.basename(f)}: the LLM didn't answer within {CAPTION_TIMEOUT} s")
                     except Exception as e:
                         self.errors.append(f"{os.path.basename(f)}: {e}")
+                    self._timed(began)  # a file that failed took its time too
                     self.done += 1
         except LlamaError as e:
             if not self.cancelled:
@@ -385,6 +414,7 @@ class CaptionJob:
                 [sys.executable, "-m", "dainamo.engine.transcribe", self.speech, f"{self.span or 0:.4f}", *with_sound],
                 cwd=root, env=procs.worker_env(gpu), stdout=subprocess.PIPE, stderr=log, text=True,
                 encoding="utf-8")
+        began = None
         for line in self.proc.stdout:
             try:
                 msg = json.loads(line)
@@ -392,7 +422,11 @@ class CaptionJob:
                 continue
             if msg.get("event") == "ready":
                 self.message = f"Whisper {self.speech} on " + ("the CPU" if msg.get("device") == "cpu" else f"GPU {gpu}")
+                began = self.item_started = time.monotonic()  # the model has loaded: the first clip starts
             elif "path" in msg:
+                if began is not None:
+                    self._timed(began)
+                began = self.item_started = time.monotonic()
                 self.heard += 1
                 if "error" in msg:
                     self.errors.append(f"{os.path.basename(msg['path'])}: speech: {msg['error']}")

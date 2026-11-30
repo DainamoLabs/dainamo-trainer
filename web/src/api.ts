@@ -485,8 +485,10 @@ export const q = encodeURIComponent;
 
 // a dataset task going now (GET /api/tasks), for the top bar: what it is, the dataset whose page shows it, how far
 // it is (total 0: not counted)
+// eta_seconds: the time left, where the task works it out (captioning); null while it isn't known
 export type BackgroundTask = {
   kind: "caption" | "split" | "download" | "upscale"; label: string; dataset_id: string; dataset: string; done: number; total: number;
+  eta_seconds?: number | null;
 };
 
 /** A clock-style duration: 0:09, 1:05, 1:02:03. */

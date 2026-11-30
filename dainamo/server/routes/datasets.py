@@ -731,23 +731,25 @@ def download_cancel(did: str):
 def background_tasks():
     """The dataset tasks going now, for the top bar, so leaving a dataset's page doesn't hide one: captioning, Split
     into clips (and the clip editor's cuts), Add from URL and Upscale small images. Each is {kind, label,
-    dataset_id, dataset, done, total}: the dataset its page shows it on, and how far it is (total 0: not counted)."""
+    dataset_id, dataset, done, total, eta_seconds}: the dataset its page shows it on, how far it is (total 0: not
+    counted) and, for captioning, the time left (None: not known yet)."""
     from .. import sandbox as sbx
 
     names = {d["id"]: d["name"] for d in db.query("SELECT id, name FROM datasets")}
     out = []
 
-    def add(kind: str, label: str, did: str, done: int = 0, total: int = 0):
+    def add(kind: str, label: str, did: str, done: int = 0, total: int = 0, eta: float | None = None):
         out.append({"kind": kind, "label": label, "dataset_id": did, "dataset": names.get(did, ""),
-                    "done": int(done or 0), "total": int(total or 0)})
+                    "done": int(done or 0), "total": int(total or 0), "eta_seconds": eta})
 
     for did, j in list(captioner.caption_jobs.items()):
         s = j.to_json()
         if s["running"]:
             if s["phase"] == "transcribing":
-                add("caption", "Transcribing speech", did, s["heard"], s["to_hear"])
+                add("caption", "Transcribing speech", did, s["heard"], s["to_hear"], s.get("eta_seconds"))
             else:
-                add("caption", "Captioning", did, s["done"], s["total"] if s["phase"] != "starting" else 0)
+                add("caption", "Captioning", did, s["done"], s["total"] if s["phase"] != "starting" else 0,
+                    s.get("eta_seconds"))
     for did, j in list(clip_split.split_jobs.items()):
         s = j.to_json()
         if s["running"]:

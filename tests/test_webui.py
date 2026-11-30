@@ -126,17 +126,21 @@ def test_background_tasks_for_the_top_bar(client, tmp_path, monkeypatch):
     assert client.get("/api/tasks").json() == []
 
     monkeypatch.setitem(captioner.caption_jobs, did, _job({"running": True, "phase": "captioning", "done": 3, "total": 10,
-                                                           "heard": 0, "to_hear": 0}))
+                                                           "heard": 0, "to_hear": 0, "eta_seconds": 42.0}))
     monkeypatch.setitem(clip_split.split_jobs, did, _job({"running": True, "mode": "plan", "done": 1, "total": 4}))
     # a single video's download isn't counted; a playlist's is, by item
     monkeypatch.setitem(media_download.download_jobs, did, _job({"running": True, "item": 1, "items": 1}))
     monkeypatch.setattr(sbx.sandbox, "upscale", {"state": "queued", "dataset_id": did, "done": 0, "total": 12})
     tasks = client.get("/api/tasks").json()
     assert tasks == [
-        {"kind": "caption", "label": "Captioning", "dataset_id": did, "dataset": "tasks", "done": 3, "total": 10},
-        {"kind": "split", "label": "Planning clips", "dataset_id": did, "dataset": "tasks", "done": 1, "total": 4},
-        {"kind": "download", "label": "Downloading", "dataset_id": did, "dataset": "tasks", "done": 0, "total": 0},
-        {"kind": "upscale", "label": "Upscale waiting", "dataset_id": did, "dataset": "tasks", "done": 0, "total": 0},
+        {"kind": "caption", "label": "Captioning", "dataset_id": did, "dataset": "tasks", "done": 3, "total": 10,
+         "eta_seconds": 42.0},
+        {"kind": "split", "label": "Planning clips", "dataset_id": did, "dataset": "tasks", "done": 1, "total": 4,
+         "eta_seconds": None},
+        {"kind": "download", "label": "Downloading", "dataset_id": did, "dataset": "tasks", "done": 0, "total": 0,
+         "eta_seconds": None},
+        {"kind": "upscale", "label": "Upscale waiting", "dataset_id": did, "dataset": "tasks", "done": 0, "total": 0,
+         "eta_seconds": None},
     ]
 
     # what's over isn't shown: the dataset's page says how it went
