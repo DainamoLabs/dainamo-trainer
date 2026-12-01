@@ -51,6 +51,40 @@ from ... import int8_attention
 
 MODALITY_NUM = 3  # 0 = video, 1 = text, 2 = audio; -1 marks padding rows
 
+# TREAD token routing (Krause et al., arXiv 2501.04765), as Fizgig trains H3 clips: a share of the target video rows
+# leaves the sequence before block TREAD_START and rejoins, unchanged, before block TREAD_END, so the blocks between
+# run on fewer rows. Training clip steps only (``MinimaxH3Driver.training_loss``); the LoRA it trains is ordinary
+TREAD_START, TREAD_END = 2, 47
+TREAD_KEEP = 0.5  # the share of the target video rows that goes through the routed blocks
+
+
+def tread_rows(seq_len: int, routable: torch.Tensor, batch: int, keep: float = TREAD_KEEP,
+               generator: Optional[torch.Generator] = None) -> torch.Tensor:
+    """The rows each item keeps through the routed blocks: (B, K) sequence positions, ascending. Every row outside
+    ``routable`` (text, pads, condition and audio rows) stays; of ``routable`` (the target video rows' positions)
+    each item keeps its own random ``keep`` share, at least one row."""
+    device = routable.device
+    routable = routable.to(torch.long)
+    n = int(routable.numel())
+    n_keep = min(n, max(1, round(n * keep)))
+    fixed = torch.ones(seq_len, dtype=torch.bool, device=device)
+    fixed[routable] = False
+    fixed = fixed.nonzero().squeeze(1)
+    scores = torch.rand(batch, n, generator=generator, device=generator.device if generator is not None else device)
+    chosen = routable[scores.to(device).argsort(dim=1)[:, :n_keep]]
+    return torch.cat([fixed.expand(batch, -1), chosen], dim=1).sort(dim=1).values
+
+
+def _take_rows(t: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
+    """(B, S, ...) -> (B, K, ...): each item's ``rows`` (B, K)."""
+    idx = rows.view(*rows.shape, *([1] * (t.dim() - 2))).expand(*rows.shape, *t.shape[2:])
+    return torch.gather(t, 1, idx)
+
+
+def _put_rows(full: torch.Tensor, rows: torch.Tensor, part: torch.Tensor) -> torch.Tensor:
+    """``full`` (B, S, D) with each item's ``rows`` (B, K) replaced by ``part`` (B, K, D), out of place."""
+    return full.scatter(1, rows.unsqueeze(-1).expand(-1, -1, full.shape[-1]), part)
+
 
 @dataclass
 class MiniMaxH3TransformerParams:
@@ -532,11 +566,19 @@ class MiniMaxH3Transformer(nn.Module):
         audio_indices: torch.Tensor,  # (Na,) long
         text_indices: torch.Tensor,  # (L,) long
         pdd_weights: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,  # PDD checkpoints: (video, audio) (B, n)
+        route_rows: Optional[torch.Tensor] = None,  # TREAD: (B, K) rows kept through the routed blocks (tread_rows)
+        route_blocks: Tuple[int, int] = (TREAD_START, TREAD_END),
     ):
         """Returns (video_out (B, Nv, 96), audio_out (B, Na, 32)) — the
         data-ward velocity ``clean - noise`` for every row, in input order.
         Conditioning rows come back unmasked; discarding them is the caller's
-        job. Without an audio stream audio_out has no rows."""
+        job. Without an audio stream audio_out has no rows.
+
+        ``route_rows`` (TREAD): from block ``route_blocks[0]`` up to (not
+        including) block ``route_blocks[1]`` (capped at the model's depth) only
+        those rows run, each with its own rotary position, AdaLN row and
+        attention-mask column; the rest skip those blocks unchanged and every
+        row is back in its place for the blocks after and the output heads."""
         batch_size, seq_len = token_tags.shape
 
         rotary_emb = self.rope(position_ids)
@@ -576,18 +618,30 @@ class MiniMaxH3Transformer(nn.Module):
         temb = self._time_embedding(unique_t)
         adaln_indices = inverse * MODALITY_NUM + token_tags.clamp(min=0)
 
-        for block in self.blocks:
+        start, end = route_blocks[0], min(route_blocks[1], len(self.blocks))
+        if route_rows is None or not 0 <= start < end:
+            start = end = -1
+        else:
+            route_rows = route_rows.to(x.device, torch.long)
+        full = None  # the whole sequence, set aside while the routed blocks run
+        args = (adaln_indices, rotary_emb, attn_mask)
+        for i, block in enumerate(self.blocks):
+            if i == start:
+                full = x
+                x = _take_rows(x, route_rows)
+                cos, sin = rotary_emb
+                mask = attn_mask if attn_mask is None else torch.gather(
+                    attn_mask, 3, route_rows[:, None, None, :])
+                args = (_take_rows(adaln_indices, route_rows),
+                        (_take_rows(cos, route_rows), _take_rows(sin, route_rows)), mask)
+            elif i == end:
+                x, full = _put_rows(full, route_rows, x), None
+                args = (adaln_indices, rotary_emb, attn_mask)
             if torch.is_grad_enabled() and self.gradient_checkpointing:
-                x = checkpoint(
-                    block,
-                    x,
-                    temb,
-                    adaln_indices,
-                    rotary_emb,
-                    attn_mask,
-                    use_reentrant=False,
-                )
+                x = checkpoint(block, x, temb, *args, use_reentrant=False)
             else:
-                x = block(x, temb, adaln_indices, rotary_emb, attn_mask)
+                x = block(x, temb, *args)
+        if full is not None:  # routed through the last block
+            x = _put_rows(full, route_rows, x)
 
         return self.final_layer(x, temb, inverse, video_indices, audio_indices, pdd_weights)

@@ -51,6 +51,28 @@ likeness score's floor renders on the preview model, as the samples do. A
 MOSS-Image profile with SFT as its diffusion model, or Base as its preview
 model, gets a warning.
 
+### Turbo LoRA for previews
+
+A **Turbo LoRA for previews** (MiniMax H3) is a LoRA that training samples
+render with on top of the one being trained: larryvrh's MiniMax-H3 Turbo LoRA,
+at **Turbo LoRA strength** (0.75) in **Sample steps with the Turbo LoRA** (6)
+instead of Sample steps (20). It's on only while samples render: never in
+training steps, validation loss, the concept bleed check or the saved LoRA. It
+waits in system RAM and is on the GPU only while samples render, which the
+memory estimate counts (about 0.8 GB). A finetune's samples render without it.
+Opening a sample in the Sandbox adds it at its strength and steps, so the render
+matches. Its card recommends the `_ema` file, which **Download** marks; Fizgig
+uses the other one.
+
+The Turbo LoRA also changes each block's AdaLN (the timestep modulation). The
+pruned H3 files have no full timestep embedding for those rows to read, so the
+first time they're applied to a pruned file (in training samples or the
+Sandbox) Dainamo reads the time embedder of the variant's unpruned file from
+Comfy-Org/MiniMax-H3 (about 63 MB, by range requests, not the 34 GB file),
+works out its output on the pruned file's 1025-step table and keeps that (11 MB)
+in `HF_HOME/dainamo`. Without a network then, training samples render without
+the AdaLN rows and the job's log says so; the Sandbox says what failed.
+
 [Merge & extract](merge-and-extract.md), the third tab, merges LoRAs and
 extracts them from finetuned models.
 
@@ -138,6 +160,8 @@ from the first job. MiniMax H3's (which MiniMax H3 Image shares) are downloaded 
 first time a job or the Sandbox uses it, then read from the Hugging Face cache, so later jobs run
 offline: its license doesn't allow bundling them. The same goes for DINOv2
 (concept bleed), Whisper, and a training adapter given as `owner/repo/file`.
+MiniMax H3's time embedding for a Turbo LoRA's AdaLN rows on a pruned file is
+fetched once too (see [Turbo LoRA for previews](#turbo-lora-for-previews)).
 LTX 2.5 and YuE2 need none.
 
 Each repo is pinned to a commit (`REVISIONS` in `dainamo/engine/hf_assets.py`),

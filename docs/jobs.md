@@ -86,8 +86,8 @@ of these settings, it has EMA weights and the noise range.
 
 ### Clean-end share
 
-**Clean-end share** (MOSS-Image on its pretraining schedule, and MiniMax H3
-Image) is the percent of steps drawn at noise below 0.5, where faces and fine
+**Clean-end share** (MOSS-Image on its pretraining schedule, MiniMax H3 and
+MiniMax H3 Image) is the percent of steps drawn at noise below 0.5, where faces and fine
 detail are learned. 0 keeps the model's own share, which New job shows below
 the box; a style may not need more. The log says what the share did.
 
@@ -103,6 +103,40 @@ the box; a style may not need more. The log says what the share did.
   face came earlier and clearer with more steps there: its "Likeness
   optimization" ends at 75%. With a noise range that leaves the last level
   out, or keeps only it, there's nothing to share.
+- **MiniMax H3**: its released schedule (shift 12) puts about 8% there, its
+  logit-normal one under 1%. A share puts that many draws below 0.5 and the
+  rest above, each side keeping the schedule's shape. Fizgig's "Likeness and
+  Style" uses 60% for faces, styles and voices, and keeps the released
+  schedule for movement. The noise range then narrows the draws as it does
+  any other.
+
+### Blocks to train
+
+**Blocks to train** (MiniMax H3) gives the blocks a LoRA or LoKr trains, as
+ranges: `20-49`, or `6-12, 22, 31-33`. Empty trains all 50. A new job takes
+`20-49`, from Fizgig's sweeps of real H3 LoRAs: it keeps more of what the
+model knows and reaches a likeness sooner than all 50, and since the
+backward stops at block 20, steps are quicker too. `6-49` reaches more of
+the model, for a motion. Blocks 0-5 deform anatomy and pull the dataset's
+colours into renders. Changing it starts the job again; a job made before
+the setting trains every block.
+
+### Token routing (TREAD)
+
+**Route clip tokens (TREAD)** (MiniMax H3, in Advanced training settings, on
+by default) makes clip steps quicker. On each one, a random half of the
+clip's video tokens leaves the sequence before block 2 and rejoins,
+unchanged, before block 47, so blocks 2-46 work on half the tokens
+([TREAD](https://arxiv.org/abs/2501.04765), as Fizgig trains H3). The prompt,
+the first frame or references and the sound go through every block, every
+token keeps its own position and noise level, and the loss still covers
+every token. Photos always train in full: a still has no neighbouring frames
+to lean on. Samples and the validation loss never route, and the LoRA is an
+ordinary LoRA, whichever blocks it trains. On a random model of H3's width
+with 10 to 20 blocks, all on the GPU, a clip step took 34-41% less time (39
+frames at 384 px, 73 at 512 px); a step that waits on offloaded blocks gains
+less. A job made before the setting trains without it. Turning it on or off doesn't
+start a job again.
 
 ### Layers outside the blocks
 

@@ -37,6 +37,7 @@ from functools import lru_cache
 
 from .dataset import resolutions
 from .families.base import block_index
+from . import preview_lora
 from .lora import factorize
 from .offload import BIG_MODULE
 
@@ -316,6 +317,14 @@ def project(driver_cls, profile: dict, settings: dict, kind: str = "train") -> d
     if adapter is None:
         notes.append("The training adapter isn't downloaded yet, so it isn't counted (usually under 1 GB).")
         adapter = 0
+    # a preview LoRA (``engine.preview_lora``): in system RAM from the start, on the GPU too while samples denoise
+    turbo = 0
+    if kind == "train" and not finetune and (found := preview_lora.settings(driver_cls, profile)):
+        turbo = adapter_bytes(found[0])
+        if turbo is None:
+            notes.append("The preview LoRA isn't downloaded yet, so it isn't counted (usually under 1 GB).")
+            turbo = 0
+    turbo_part = [["Preview LoRA", turbo / GB]] if turbo else []
     video = "video" in driver_cls.info.media
     audio = "audio" in driver_cls.info.media
     low_vram = bool(settings.get("low_vram")) and driver_cls.info.streams_text_encoder
@@ -369,13 +378,15 @@ def project(driver_cls, profile: dict, settings: dict, kind: str = "train") -> d
             lora = params * 8 + adapter + ema
             weights = params * 4 + adapter + ema  # while sampling: no gradients
             opt = params * OPTIMIZER_BYTES.get(settings.get("optimizer", "adamw8bit"), 8)
+        # every token through every block, TREAD or not (``settings.tread``): its routed blocks run on fewer, and the
+        # sequence it sets aside while they do is one block input's worth, far under the work they save
         n_tok = max(tokens(r, r, f) + refs * driver_cls.reference_tokens(r, r) for r, f, refs in sizes) * batch
         saved = n_tok * len(blocks) * mem.saved if offload_saved and mem is not None else 0
         # a finetune's training adapter, apart from its weights (a LoRA's is counted with it)
         beside = [["Training adapter", adapter / GB]] if finetune and adapter else []
         phases.append({"id": "training", "label": "Training step", "model": True, "parts": [
             [name, lora / GB], ["Optimizer", opt / GB], *beside, ["Activations", activations(n_tok, True) / GB]],
-            "ram": [["Saved activations", saved / GB]] if saved else []})
+            "ram": ([["Saved activations", saved / GB]] if saved else []) + turbo_part})
         if saved:
             notes.append(f"Low VRAM: training steps keep the blocks' saved activations ({saved / GB:.1f} GB at "
                          "the largest size) in system RAM and copy each back as the backward pass needs it.")
@@ -410,16 +421,19 @@ def project(driver_cls, profile: dict, settings: dict, kind: str = "train") -> d
                          if isinstance(c, dict) and str(c.get("prompt") or "").strip()]
                 with_vae = [["VAE", vae / GB]] if any(c.get("images") for c in cards) else []
                 phases.append({"id": "sampling", "label": "Sampling", "model": True, "parts": [
-                    *held, *with_vae, ["Working memory", infer / GB]], "ram": [["Optimizer", opt / GB]]})
+                    *held, *turbo_part, *with_vae, ["Working memory", infer / GB]],
+                    "ram": [["Optimizer", opt / GB], *turbo_part]})
                 # a training adapter (if any) stays on the GPU while the LoRA and its optimizer state wait in RAM
                 phases.append({"id": "decoding", "label": "Decoding samples", "model": False, "model_ram": "all",
                                "parts": [["Training adapter", adapter / GB], ["VAE", vae / GB],
                                          ["Working memory", decode / GB]],
-                               "ram": [*([] if finetune else [[name, params * 4 / GB]]), ["Optimizer", opt / GB]]})
+                               "ram": [*([] if finetune else [[name, params * 4 / GB]]), ["Optimizer", opt / GB],
+                                       *turbo_part]})
             else:
                 phases.append({"id": "sampling", "label": "Sampling", "model": True, "parts": [
                     *([["Optimizer", opt / GB], *beside] if finetune else [[f"{name} + optimizer", (lora + opt) / GB]]),
-                    ["VAE", vae / GB], ["Working memory", max(infer, decode) / GB]]})
+                    *turbo_part, ["VAE", vae / GB], ["Working memory", max(infer, decode) / GB]],
+                    "ram": turbo_part})
             phases.append({"id": "latents", "label": "Encoding images", "model": False, "parts": [
                 ["VAE", vae / GB], ["Working memory", _vae_work(mem.vae_encode, max(r * r * f for r, f, _ in sizes)) / GB]]})
         if not checkpointing:

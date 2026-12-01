@@ -174,6 +174,12 @@ class FamilyInfo:
     # an adapter can also train the layers outside the repeated blocks (``FamilyDriver.extra_lora_targets``), which a
     # job turns on with ``settings.extra_layers``: {"label", "help"} for New job's switch; None: it can't
     extra_layers: dict[str, str] | None = None
+    # a job can train some of the repeated blocks only (``settings.train_blocks``, e.g. "20-49"; "" for every one):
+    # {"count": how many, "prefix": the module path they're under ("blocks"), "help"}; None: it trains them all
+    blocks: dict[str, Any] | None = None
+    # TREAD token routing (``settings.tread``, on by default where it's offered): a clip's training steps route half
+    # its video tokens past the middle blocks (MiniMax H3's ``transformer.tread_rows``)
+    tread: bool = False
 
     def to_json(self) -> dict:
         return {
@@ -195,7 +201,29 @@ class FamilyInfo:
             "clean_share_modes": self.clean_share_modes,
             "clean_share_own": self.clean_share_own,
             "extra_layers": self.extra_layers,
+            "blocks": self.blocks,
+            "tread": self.tread,
         }
+
+
+def parse_blocks(text: str, count: int) -> list[int]:
+    """A block list as a job gives it ("20-49", "3-12, 22, 31-33") -> the block indices, sorted, each below
+    ``count``. ValueError with a readable message for anything else."""
+    out: set[int] = set()
+    for part in str(text).replace(" ", "").split(","):
+        if not part:
+            continue
+        lo, sep, hi = part.partition("-")
+        try:
+            a, b = int(lo), int(hi) if sep else int(lo)
+        except ValueError:
+            raise ValueError(f"'{part}' isn't a block or a range of blocks (e.g. 20-49)") from None
+        if a > b or a < 0 or b >= count:
+            raise ValueError(f"'{part}' isn't a range of blocks 0 to {count - 1}")
+        out.update(range(a, b + 1))
+    if not out:
+        raise ValueError("Give at least one block (e.g. 20-49), or leave it empty for every block")
+    return sorted(out)
 
 
 def takes_sources(info: FamilyInfo, profile: dict) -> bool:
@@ -344,9 +372,17 @@ class FamilyDriver:
 
     @classmethod
     def adapter_targets(cls, settings: dict) -> list[str]:
-        """The layers a job's adapter trains: ``lora_targets``, and ``extra_lora_targets`` with ``extra_layers`` on."""
+        """The layers a job's adapter trains: ``lora_targets``, and ``extra_lora_targets`` with ``extra_layers`` on.
+        With ``train_blocks`` (families with ``FamilyInfo.blocks``), the blocks' targets are those blocks' only."""
         extra = cls.extra_lora_targets if settings.get("extra_layers") else []
-        return list(cls.lora_targets) + list(extra)
+        targets = list(cls.lora_targets) + list(extra)
+        blocks = cls.info.blocks
+        if blocks and str(settings.get("train_blocks") or "").strip():
+            chosen = parse_blocks(settings["train_blocks"], blocks["count"])
+            head = blocks.get("prefix", "blocks") + ".*."
+            targets = [f"{head[:-2]}{i}.{t[len(head):]}" for t in targets if t.startswith(head) for i in chosen] + \
+                [t for t in targets if not t.startswith(head)]
+        return targets
 
     @classmethod
     def sequence_tokens(cls, width: int, height: int, frames: int = 1) -> int:

@@ -97,6 +97,7 @@ const INFO = {
   batch: "Files per step. A larger batch gives steadier updates but uses more VRAM and makes each step slower; an epoch takes fewer steps.",
   audioWeight: "How much the sound's error counts next to the picture's, for clips with sound. 1 weighs them equally; 0 learns nothing from the sound.",
   trainAudio: "Trains the audio part on clips that have sound. Off, only the picture is trained.",
+  tread: "TREAD token routing. On each clip's training step a random half of its video tokens skips the middle blocks (2 to 46) and rejoins unchanged, so those blocks work on half the tokens and the step runs faster. Photos always train in full, samples never skip, and the LoRA is an ordinary LoRA. Untick to compare against a plain run.",
   gradAccum: "Adds up this many batches before each update, for the steadiness of a bigger batch (batch size × this) without its VRAM. Each step takes this many times as long.",
   timesteps: "Which noise levels training spends its steps on. Each model starts on the option that suits it; Uniform spreads the steps evenly over all noise levels.",
   dropout: "Randomly zeroes this share of the LoRA's input in each layer during training, which can stop it memorising a small dataset. 0 turns it off; 0.05–0.1 is typical.",
@@ -370,7 +371,7 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
       const sweep = [0.6, 0.8, 1, 1.2].map((x) => +(x * (family.lora_strength || 1)).toFixed(2)).join(", ");
       // the recipe settings a family's defaults may set start as New job's, so one model's don't carry to another's
       setS((x) => ({ ...x, offload: 0, sweep_strengths: sweep, ema_enabled: BASE_SETTINGS.ema_enabled,
-        ema_decay: BASE_SETTINGS.ema_decay, clean_share: BASE_SETTINGS.clean_share, ...d,
+        ema_decay: BASE_SETTINGS.ema_decay, clean_share: BASE_SETTINGS.clean_share, train_blocks: undefined, ...d,
         ...(!modes.includes(String(d.timestep_sampling ?? x.timestep_sampling)) ? { timestep_sampling: modes[0] } : {}),
         ...(x.network_type === "lokr" && d.learning_rate != null ? { learning_rate: Number(d.learning_rate) * LOKR_LR_SCALE } : {}),
         ...(x.finetune_enabled && family.finetune ? family.finetune : {}) }));
@@ -400,6 +401,14 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
   // the family's layers outside its blocks, which an adapter can train too (null: it has none to add)
   const extraLayers = !refmod && !finetune ? family?.extra_layers ?? null : null;
   const extra = !!extraLayers && !!s.extra_layers;
+  // the family's repeated blocks, some of which a LoRA or LoKr can train alone (null: it trains them all)
+  const blocks = !refmod && !finetune ? family?.blocks ?? null : null;
+  // a form without the setting yet: a new job takes the family's choice, an edited or duplicated job from before
+  // the setting trained every block
+  const trainBlocks = blocks ? String(s.train_blocks ?? (clone ? "" : family?.training_defaults.train_blocks ?? "")) : undefined;
+  // TREAD on clip steps (families with info.tread): a form without the setting yet starts it on for a new job, off for
+  // an edited or duplicated job from before the setting
+  const tread = !!family?.tread && !refmod && !!(s.tread ?? !clone);
   const kind: Kind = refmod ? "refmod" : finetune ? "finetune" : slider ? "slider" : lokr ? "lokr" : "lora";
   // masked loss is for image models (video and music models train on whole frames and songs); a slider learns from
   // its prompts, so neither masks nor the noise range and loss weighting apply to it
@@ -521,8 +530,9 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
   const first = chosen[0];
   const settings = {
     ...s, sample_prompts: fromCards(cards), slider_enabled: slider, network_type: lokr ? "lokr" : "lora", grad_accum: accum,
-    refmod_enabled: refmod, finetune_enabled: finetune, extra_layers: extra, ...(refmod ? { picker_enabled: false, bleed_enabled: false } : {}),
+    refmod_enabled: refmod, finetune_enabled: finetune, extra_layers: extra, train_blocks: trainBlocks, ...(refmod ? { picker_enabled: false, bleed_enabled: false } : {}),
     masked_loss: maskable && !!s.masked_loss, ema_enabled: ema,
+    tread,  // TREAD on clip steps (families with info.tread)
     ...(slider ? { loss_weighting: "none" } : {}),  // a slider's loss is its own, in the noise range
     ...(finetune ? { bleed_enabled: false, sweep_enabled: false, optimizer: finetuneOptimizer } : {}),
     ...(isAudio ? { bleed_enabled: false } : {}),
@@ -568,8 +578,13 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
   // blank seeds walk: Seed + the card's position among the cards that have a prompt (as the trainer does)
   const seedFor = (i: number) => s.sample_seed + cards.slice(0, i).filter((c) => c.prompt.trim()).length;
   // a blank steps or CFG field means the family's own default for the profile (e.g. FLUX.2 Klein's variant)
-  const sampler = profile ? [profile.data.sample_steps ? `${profile.data.sample_steps} steps` : "the default steps",
-    profile.data.sample_cfg ? `CFG ${profile.data.sample_cfg}` : "the default CFG"].join(" at ") : "";
+  // with a preview LoRA (MiniMax H3's Turbo), samples render at its steps, with it at its strength
+  const fieldDefault = (k: string) => family?.profile_fields.find((f) => f.key === k)?.default;
+  const previewLora = String(profile?.data?.preview_lora || "").split(/[\\/]/).pop() || "";
+  const sampler = profile ? [previewLora
+    ? `${profile.data.preview_lora_steps || fieldDefault("preview_lora_steps")} steps with ${previewLora} at ${profile.data.preview_lora_strength || fieldDefault("preview_lora_strength")}`
+    : profile.data.sample_steps ? `${profile.data.sample_steps} steps` : "the default steps",
+    profile.data.sample_cfg ? `CFG ${profile.data.sample_cfg}` : "the default CFG"].join(previewLora ? ", " : " at ") : "";
   // the profile's variant (its field's default when blank), which decides the workflows it has
   const variant = String(profile?.data?.variant || family?.profile_fields.find((f) => f.key === "variant")?.default || "");
   const forVariant = (w: { variants: string[] | null }) => !w.variants || w.variants.includes(variant);
@@ -989,6 +1004,12 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
                 </>
               )}
               <Num label="Batch size" info={INFO.batch} v={s.batch_size} on={set("batch_size")} min={1} />
+              {blocks && (
+                <label className="field"><span>Blocks to train<Info text={blocks.help} /></span>
+                  <input value={trainBlocks} onChange={(e) => set("train_blocks")(e.target.value)}
+                    placeholder={`all ${blocks.count} (0-${blocks.count - 1})`} aria-label="Blocks to train" />
+                </label>
+              )}
               {extraLayers && (
                 <div className="field">
                   <span>Layers</span>
@@ -1062,6 +1083,11 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
                   )}
                 </>}
                 <label className="check" style={{ alignSelf: "end", paddingBottom: 8 }}><input type="checkbox" checked={s.gradient_checkpointing} onChange={(e) => set("gradient_checkpointing")(e.target.checked)} /> Gradient checkpointing<Info text={INFO.checkpointing} /></label>
+                {family?.tread && !refmod && (
+                  <label className="check" style={{ alignSelf: "end", paddingBottom: 8 }}>
+                    <input type="checkbox" checked={tread} onChange={(e) => set("tread")(e.target.checked)} /> Route clip tokens (TREAD)<Info text={INFO.tread} />
+                  </label>
+                )}
                 {finetune && (
                   <div className="help" style={{ gridColumn: "1 / -1" }}>
                     A finetune updates each weight as soon as backward has its gradient, so it takes one batch per step (no

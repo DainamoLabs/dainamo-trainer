@@ -46,13 +46,15 @@ from ..base import Download, FamilyDriver, FamilyInfo, MemoryProfile, ProfileFie
 from . import packing as P
 from .audio_vae import MiniMaxH3AudioVAE
 from .text_encoder import TEXT_ENCODER_LAYER, AudioRef, encode_minimax_h3_prompt, trim_caption_tokens
-from .transformer import MiniMaxH3Attention, MiniMaxH3Transformer
+from .transformer import MiniMaxH3Attention, MiniMaxH3Transformer, tread_rows
 from .vae import MiniMaxH3VideoVAE, RotaryEmbedding3d, IMAGENET_MEAN, IMAGENET_STD, LATENTS_MEAN, LATENTS_STD
 
 # where the model manager downloads the files from, at the commit they were checked against
 HF_REPO, HF_REV = "Comfy-Org/MiniMax-H3", "e5eb578a89295337b8ff433a035929ce0279e0b6"
 # Ostris's training adapters for the MiniMax H3 models (MiniMax H3 Image's too)
 ADAPTER_REPO, ADAPTER_REV = "ostris/minimax_h3_training_adapter", "e4e119caa391053286145e48ebbaf0e0c00293d3"
+# larryvrh's Turbo LoRA (Apache 2.0), which training samples can render with (``preview_lora``)
+TURBO_REPO, TURBO_REV = "larryvrh/MiniMax-H3-Turbo-Lora", "43a74557ac3f6539db8e0f2a959d03feb7a81480"
 # what an adapter's metadata (``ss_base_model_version``) names the model it was trained on, as the warnings name it
 ADAPTER_MODEL_NAMES = {"minimax_h3": "fl2va", "minimax_h3_ref2va": "ref2va", "minimax_h3_image": "MiniMax H3 Image"}
 
@@ -85,6 +87,25 @@ def _fit_audio(z: torch.Tensor, a_lat: int) -> torch.Tensor:
     return F.pad(z[..., :a_lat], (0, a_lat - min(a_lat, z.shape[-1])))
 
 
+def _quantile(mode: str, v: torch.Tensor) -> torch.Tensor:
+    """A timestep mode's noise level at quantile ``v`` (0..1): uniform; shift 12 of uniform (the released
+    schedule); shift 12 of logit-normal."""
+    if mode == "uniform":
+        return v
+    u = torch.sigmoid(torch.special.ndtri(v.clamp(1e-7, 1 - 1e-7))) if mode == "logit_normal" else v
+    return P.shift_sigma(u, P.VIDEO_SIGMA_SHIFT)
+
+
+def own_clean_share(mode: str) -> float:
+    """The share of a timestep mode's draws below noise 0.5 (the quantile where ``_quantile`` reaches 0.5)."""
+    if mode == "uniform":
+        return 0.5
+    u0 = 1.0 / (P.VIDEO_SIGMA_SHIFT + 1.0)  # shift_sigma(u0) = 0.5
+    if mode == "logit_normal":
+        return float(torch.special.ndtr(torch.logit(torch.tensor(u0, dtype=torch.float64))))
+    return u0
+
+
 class MinimaxH3Driver(FamilyDriver):
     info = FamilyInfo(
         id="minimax_h3",
@@ -112,10 +133,21 @@ class MinimaxH3Driver(FamilyDriver):
                               ".safetensors (or its v2, which ai-toolkit uses)."),
             ProfileField("sample_steps", "Sample steps", kind="number", default=20,
                          help="The release uses 28. No CFG: the model is guidance-distilled."),
+            ProfileField("preview_lora", "Turbo LoRA for previews", required=False, default="",
+                         hint="MiniMax H3 Turbo LoRA",
+                         help="larryvrh's Turbo LoRA (made on fl2va), applied only while training samples render, on "
+                              "top of the LoRA being trained, so they take the steps below instead of Sample steps. "
+                              "Never in training steps, validation or the saved LoRA. Blank: samples render without it."),
+            ProfileField("preview_lora_strength", "Turbo LoRA strength", kind="number", required=False, default=0.75,
+                         help="The Turbo LoRA's strength in training samples. Its card tunes it for 1.0 on its own; "
+                              "0.75 leaves room for the LoRA being trained."),
+            ProfileField("preview_lora_steps", "Sample steps with the Turbo LoRA", kind="number", required=False,
+                         default=6, help="Sample steps while the Turbo LoRA is set. Its card: 4 to 8."),
         ],
         training_defaults={
-            "resolution": 384, "num_frames": 39, "rank": 32, "alpha": 32, "learning_rate": 1e-4, "steps": 1000,
-            "batch_size": 1, "offload": 40, "optimizer": "adamw8bit", "timestep_sampling": "shift", "i2v_probability": 0.5,
+            "resolution": 384, "num_frames": 39, "rank": 16, "alpha": 16, "learning_rate": 1e-6, "steps": 1000,
+            "batch_size": 1, "offload": 40, "optimizer": "automagic3", "ema_enabled": True, "ema_decay": 0.98,
+            "train_blocks": "20-49", "timestep_sampling": "shift", "i2v_probability": 0.5,
             "train_audio": True, "audio_loss_weight": 1.0, "sample_frames": 39, "sample_width": 640,
             "sample_height": 384, "bleed_width": 384, "bleed_height": 384,
         },
@@ -133,8 +165,18 @@ class MinimaxH3Driver(FamilyDriver):
             ("logit_normal", "Logit-normal + shift 12"),
             ("uniform", "Uniform"),
         ],
+        clean_share_modes=["shift", "logit_normal", "uniform"],
+        clean_share_own={m: round(own_clean_share(m) * 100, 1) for m in ("shift", "logit_normal", "uniform")},
+        # a LoRA can train some of the 50 blocks only; Fizgig's block sweeps on real H3 LoRAs found 20-49 keeps
+        # more of what the model knows and learns likeness sooner (and the backward stops at block 20, so steps are
+        # quicker), and blocks 0-5 deform anatomy and pull the dataset's colours into the render
+        blocks={"count": 50, "prefix": "blocks",
+                "help": "Fizgig's measured choices: 20-49 for likeness and style (the default), 6-49 for more of "
+                        "the model, e.g. a motion. Blocks 0-5 deform anatomy and pull the dataset's colours into "
+                        "renders. Empty: all 50."},
         frame_rule="17n + 5 (22, 39, 56, …)",
         refmods=True,
+        tread=True,
         sources={"label": "Reference dataset", "noun": "reference image", "max": 4, "variants": ["ref2va"],
                  "without": "train without references",
                  "help": "For ref2va: a dataset of reference images (a subject, a look) paired with this dataset's "
@@ -222,7 +264,19 @@ class MinimaxH3Driver(FamilyDriver):
                  "ref2va · v3", ADAPTER_REV, recommended=True, variant="ref2va", folder="loras",
                  sha256="ac9e6994c91e0bb2b84ea6fd5e63c5f9e43b4d1abadc3723bb25f30b87adfb34",
                  note="Newer than v2, which ai-toolkit still trains with"),
+        Download("preview_lora", TURBO_REPO, "minimax_h3_turbo_v4_step600_ema.safetensors", 779_849_816,
+                 "v4 · step 600 · EMA", TURBO_REV, recommended=True, folder="loras",
+                 sha256="5f3a626cd72c93a8b9318d6760c510bc5092d2ab13aaba1f932c5bab07a416d3",
+                 note="Its card's pick: the strongest checkpoint"),
+        Download("preview_lora", TURBO_REPO, "minimax_h3_turbo_v4_step600.safetensors", 779_849_816,
+                 "v4 · step 600", TURBO_REV, folder="loras",
+                 sha256="6c280b58f03b5dc89e791347679b821b8a85615bedae04d3c65bbbe753e07ce8",
+                 note="Without the EMA: the one Fizgig's previews use"),
     ]
+    # the unpruned file of each variant, whose time embedder the AdaLN rows of a LoRA made on the full model (the Turbo
+    # LoRA's) take on a pruned file (``adaln_lora``); a few tensors of it are read from Hugging Face, not the file
+    time_embedder_files = {"fl2va": "diffusion_models/minimax_h3_fl2va_int8_convrot.safetensors",
+                           "ref2va": "diffusion_models/minimax_h3_ref2va_int8_convrot.safetensors"}
 
     @classmethod
     def validate_profile(cls, profile: dict) -> list[dict]:
@@ -429,6 +483,15 @@ class MinimaxH3Driver(FamilyDriver):
         return arr.permute(2, 0, 1)[None, :, None]  # (1, 3, 1, H, W)
 
     # --- transformer --------------------------------------------------------
+    def load_transformer(self, trainable: bool = False):
+        """The base load, with a host on each AdaLN projection for frozen LoRAs' rows there (``adaln_lora``)."""
+        from . import adaln_lora
+
+        model = super().load_transformer(trainable)
+        path = self.time_embedder_files.get(self.variant)
+        adaln_lora.install(model, (HF_REPO, HF_REV, path) if path else None, self.log)
+        return model
+
     def build_transformer(self, shapes):
         with torch.device("meta"):
             return MiniMaxH3Transformer(MiniMaxH3Transformer.config_from_shapes(shapes))
@@ -460,11 +523,22 @@ class MinimaxH3Driver(FamilyDriver):
         return rows + per_frame + (cls.memory.text_tokens if cls.memory else 256)
 
     def sample_timesteps(self, batch: int, latent_hw, settings: dict) -> torch.Tensor:
+        """The mode's noise levels, drawn through its quantile function from v in 0..1. With a clean-end share
+        (``clean_share``, percent), that share of the draws is put below noise 0.5 (v under ``own_clean_share``)
+        and the rest above, each side keeping the mode's shape, as Fizgig's Training Structure does (Apache-2.0;
+        its "Likeness and Style" puts 60% there, the released schedule about 8%)."""
         mode = settings.get("timestep_sampling", "shift")
-        if mode == "uniform":
-            return torch.rand(batch).clamp(1e-3, 1.0)
-        u = torch.sigmoid(torch.randn(batch)) if mode == "logit_normal" else torch.rand(batch)
-        return P.shift_sigma(u, P.VIDEO_SIGMA_SHIFT).clamp(1e-3, 1.0)
+        v = torch.rand(batch)
+        share = float(settings.get("clean_share") or 0) / 100
+        if share:
+            v0 = own_clean_share(mode)
+            low = torch.rand(batch) < share
+            v = torch.where(low, v * v0, v0 + v * (1 - v0))
+            if getattr(self, "_share_said", None) != share:
+                self._share_said = share
+                self.log(f"Clean-end share: {share:.0%} of steps below noise 0.5 (the schedule's own puts "
+                         f"{v0:.1%} there)")
+        return _quantile(mode, v).clamp(1e-3, 1.0)
 
     def _text_batch(self, conds: list[dict]):
         embeds, tags = [], []
@@ -475,10 +549,12 @@ class MinimaxH3Driver(FamilyDriver):
         return embeds, tags
 
     def _forward(self, model, video_rows, audio_rows, embeds, tags, latent_shape, a_lat, row_t_fn,
-                 anchors=(), ref_blocks=(), pdd_weights=None):
+                 anchors=(), ref_blocks=(), pdd_weights=None, tread=False):
         """Pack, run the DiT, and return the velocity rows of the target video and audio. ``audio_rows`` starts
         with any reference audio rows (``(0, 0, 0, a)`` and soundtrack blocks), which ride clean (t = 1).
-        ``pdd_weights``: a PDD checkpoint's (video, audio) head weights for this step (MiniMax H3 Image)."""
+        ``pdd_weights``: a PDD checkpoint's (video, audio) head weights for this step (MiniMax H3 Image).
+        ``tread``: route a random half of each item's target video rows past the middle blocks (``tread_rows``);
+        text, condition and audio rows always run every block."""
         t_lat, h_lat, w_lat = latent_shape
         layouts = [P.build_packed_sequence(text_token_tags=t.to(torch.long), num_latent_frames=t_lat,
                                            latent_height=h_lat, latent_width=w_lat, num_audio_latents=a_lat,
@@ -495,11 +571,14 @@ class MinimaxH3Driver(FamilyDriver):
             row_t[:, audio_idx[:num_cond_audio].to(row_t.device)] = 1.0
         row_t = row_t.to(self.device)
         d = self.device
+        extra = {"pdd_weights": pdd_weights} if pdd_weights is not None else {}
+        if tread:
+            extra["route_rows"] = tread_rows(token_tags.shape[1], video_idx[num_cond:].to(d), b)
         video_pred, audio_pred = model(
             hidden_states=video_rows.to(self.dtype), audio_hidden_states=audio_rows.to(self.dtype),
             encoder_hidden_states=text_batch, row_timesteps=row_t, token_tags=token_tags.to(d),
             position_ids=position_ids.to(d), video_indices=video_idx.to(d), audio_indices=audio_idx.to(d),
-            text_indices=text_idx.to(d), **({"pdd_weights": pdd_weights} if pdd_weights is not None else {}))
+            text_indices=text_idx.to(d), **extra)
         return video_pred[:, num_cond:], audio_pred[:, num_cond_audio:]
 
     def training_loss(self, model, payloads, conds, settings, rng=None, sigma=None, generator=None,
@@ -578,12 +657,16 @@ class MinimaxH3Driver(FamilyDriver):
             return row_t_fn
 
         noisy_rows = P.patchify_video_latents(noisy)
+        # TREAD (settings.tread): a clip's training step routes half its target video rows past the middle blocks.
+        # Stills always run in full (no neighbouring frames to lean on), and so does a pinned-noise validation
+        # pass or anything without gradients; the loss still covers every row
+        tread = bool(settings.get("tread")) and t_lat > 1 and not deterministic and torch.is_grad_enabled()
         order, video_pred, audio_pred = [], [], []
         for idx, role, cond_rows, anchors, ref_blocks in groups:
             embeds, tags = self._text_batch([conds[i].get(role, conds[i]["text"]) for i in idx])
             video_rows = noisy_rows[idx] if cond_rows is None else torch.cat([cond_rows, noisy_rows[idx]], dim=1)
             v, a = self._forward(model, video_rows, audio_rows[idx], embeds, tags, (t_lat, h_lat, w_lat), a_lat,
-                                 row_times(tv[idx], ta[idx]), anchors, ref_blocks)
+                                 row_times(tv[idx], ta[idx]), anchors, ref_blocks, tread=tread)
             order += idx
             video_pred.append(v)
             audio_pred.append(a)

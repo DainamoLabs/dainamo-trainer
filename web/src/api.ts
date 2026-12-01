@@ -35,6 +35,10 @@ export type Family = {
   // an adapter can also train the layers outside the repeated blocks (settings.extra_layers): New job's switch; null:
   // it can't
   extra_layers: { label: string; help: string } | null;
+  // its clip steps can route half the video tokens past the middle blocks (settings.tread, TREAD); on by default
+  tread?: boolean;
+  // its repeated blocks, some of which a job's adapter can train alone (settings.train_blocks); null: it trains all
+  blocks?: { count: number; prefix: string; help: string } | null;
 };
 
 // label: one source dataset ("Source dataset"); noun: one of its images ("source image"); variants: the profile

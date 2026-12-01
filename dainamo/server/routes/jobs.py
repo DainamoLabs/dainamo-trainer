@@ -14,9 +14,10 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
+from ...engine import preview_lora
 from ...engine.dataset import resolutions
 from ...engine.families import get_family
-from ...engine.families.base import takes_sources
+from ...engine.families.base import parse_blocks, takes_sources
 from .. import db, job_transfer, model_files, outputs
 from ..queue import CACHE_DIR, follow_datasets, job_dir, job_folder, read_status, scheduler, send_control
 from ..validation import (LOSS_AND_EMA_DEFAULTS, SAVE_AND_SAMPLE_DEFAULTS, check_evaluation, check_resolution,
@@ -166,10 +167,40 @@ def checked_settings(Family, given: dict, old: dict | None = None) -> dict:
         raise HTTPException(400, f"{Family.info.label} trains its blocks only: it has no other layers to add")
     if settings["finetune_enabled"] or settings["refmod_enabled"]:  # the whole model, or nothing, trains
         settings["extra_layers"] = False
+    # the blocks the adapter trains ("" every one); a job from before the setting keeps training them all
+    blocks = Family.info.blocks
+    if old and "train_blocks" not in given and "train_blocks" not in (old.get("settings") or {}):
+        settings["train_blocks"] = ""
+    text = str(settings.get("train_blocks") or "").strip()
+    if text and not blocks:
+        raise HTTPException(400, f"{Family.info.label} trains every block: it doesn't take a block list")
+    if text and not (settings["finetune_enabled"] or settings["refmod_enabled"]):
+        try:
+            chosen = parse_blocks(text, blocks["count"])
+        except ValueError as e:
+            raise HTTPException(400, f"Blocks to train: {e}") from None
+        text = ", ".join(f"{a}-{b}" if a != b else str(a) for a, b in _runs(chosen))
+    settings["train_blocks"] = text if blocks else ""
+    # TREAD token routing on clip steps (``FamilyInfo.tread``): on unless a job turns it off; a job from before the
+    # setting keeps training without it
+    if old and "tread" not in given and "tread" not in (old.get("settings") or {}):
+        settings["tread"] = False
+    settings["tread"] = bool(settings.get("tread", True)) and Family.info.tread
     modes = [m[0] for m in Family.info.timestep_modes]
     if settings.get("timestep_sampling") not in modes:  # e.g. a Krea-only mode on a MOSS job
         settings["timestep_sampling"] = Family.info.training_defaults.get("timestep_sampling", modes[0])
     return settings
+
+
+def _runs(xs: list[int]) -> list[tuple[int, int]]:
+    """Sorted ints -> their runs as (first, last)."""
+    out: list[list[int]] = []
+    for x in xs:
+        if out and x == out[-1][1] + 1:
+            out[-1][1] = x
+        else:
+            out.append([x, x])
+    return [(a, b) for a, b in out]
 
 
 def _job_config(body: JobIn, old: dict | None = None) -> dict:
@@ -295,7 +326,7 @@ def _restart_reason(key: str) -> str | None:
     """Why a job that has trained can't change setting ``key`` and carry on from its last save, if it can't: its
     saved LoRA and optimizer state wouldn't fit another network or optimizer, and a slider would learn something
     else. (What the checkpoint picker and concept bleed score: ``_restart_reasons``.)"""
-    if key in ("network_type", "rank", "alpha", "lokr_factor", "extra_layers"):
+    if key in ("network_type", "rank", "alpha", "lokr_factor", "extra_layers", "train_blocks"):
         return "the network (LoRA or LoKr, rank, alpha, the layers it trains)"
     if key == "optimizer":
         return "the optimizer"
@@ -319,7 +350,7 @@ def _restart_reasons(old: dict, new: dict) -> list[str]:
     ``_restart_reason`` names, or what the checkpoint picker or concept bleed scores while it's on (settings
     ``old`` doesn't have, from before they existed, aren't compared; it trained without masked loss, EMA, a noise
     range or loss weighting, so those are their defaults)."""
-    o, n = {**LOSS_AND_EMA_DEFAULTS, "extra_layers": False, **old.get("settings", {})}, new["settings"]
+    o, n = {**LOSS_AND_EMA_DEFAULTS, "extra_layers": False, "train_blocks": "", **old.get("settings", {})}, new["settings"]
     reasons = [] if _same_model(old, new) else ["the model"]
     if bool(o.get("refmod_enabled")) != bool(n.get("refmod_enabled")):
         reasons.append("what it makes (a LoRA or a RefMod)")
@@ -824,9 +855,21 @@ def sample_in_sandbox(jid: str, step: int, index: int):
             else:
                 loras.append({"path": os.path.join(out, best["file"]), "strength": float(sample.get("lora_scale", 1.0))})
     d = F(snapshot, torch.device("cpu"))
+    steps = d.sample_steps()
+    turbo = None if full else preview_lora.settings(F, snapshot)  # the samples rendered with it, at its steps
+    if turbo:
+        path = os.path.expanduser(turbo[0])
+        if os.path.isfile(path):
+            loras.append({"path": path, "strength": turbo[1]})
+            steps = turbo[2]
+            notes.append(f"Training samples render with the preview LoRA {os.path.basename(path)} at {turbo[1]:g} in "
+                         f"{turbo[2]} steps, so it's added here too.")
+        else:
+            notes.append(f"Training samples render with the preview LoRA {turbo[0]}, which isn't a file on this "
+                         "computer, so this renders without it, in the profile's steps.")
     return {"profile_id": profile["id"], "workflow": wf.id, "prompt": sample["prompt"],
             "negative": str(snapshot.get("sample_negative") or ""), "width": sample["width"], "height": sample["height"],
-            "frames": int(sample.get("frames") or 1), "steps": d.sample_steps(),
+            "frames": int(sample.get("frames") or 1), "steps": steps,
             "cfg": d.cfg_scale(F.profile_value(snapshot, "sample_cfg")), "seed": int(sample["seed"]),
             "loras": loras, "model": finetuned, "images": images, "offload": cfg["settings"].get("offload"),
             "low_vram": bool(cfg["settings"].get("low_vram")), "notes": notes,

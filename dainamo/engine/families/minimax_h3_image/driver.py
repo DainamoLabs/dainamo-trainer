@@ -157,6 +157,7 @@ class MinimaxH3ImageDriver(MinimaxH3Driver):
                      "modelspec.license": "MiniMax-H3-Image Community License Agreement",
                      "license_notice": LICENSE_NOTICE}
     adapter_models = {"image": "minimax_h3_image"}
+    time_embedder_files = {}  # no unpruned file to read it from: its AdaLN takes only rows made on the pruned one
     adapter_missing = "MiniMax H3 Image is distilled to 6 steps: without its training adapter, the LoRA breaks them"
     signature_keys = {
         "diffusion_model": ["blocks.0.attn.qkv_proj.weight", "final_layer.video_out.weight"],

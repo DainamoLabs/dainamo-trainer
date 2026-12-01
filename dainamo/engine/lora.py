@@ -140,6 +140,7 @@ class LoRALinear(nn.Module):
         self.enabled = True
         self.assistants: list[Frozen] = []
         self.assistants_enabled = True
+        self.previews: list[Frozen] = []  # a preview LoRA's (``engine.preview_lora``), only while samples render
 
     @property
     def scale(self) -> float:
@@ -185,6 +186,8 @@ class LoRALinear(nn.Module):
         if self.assistants_enabled:
             for adapter in self.assistants:
                 out = out + adapter(x).to(out.dtype)
+        for adapter in self.previews:
+            out = out + adapter(x).to(out.dtype)
         if self.trains and self.enabled and self.multiplier != 0:
             h = self.dropout(x.to(self.trainable()[0].dtype))
             out = out + self.delta(h, self.multiplier).to(out.dtype)
@@ -451,7 +454,14 @@ def read_adapter(path: str, model: nn.Module) -> list[tuple[str, Frozen]]:
 
 
 def _wrap_existing(model: nn.Module, name: str, wrappers: dict) -> LoRALinear | None:
-    """A rank-0 wrapper (adapters only) around ``name``, or None if it isn't a Linear of this model."""
+    """A rank-0 wrapper (adapters only) around ``name``, or None if it isn't a Linear of this model. A layer the model's
+    family applies frozen adapters to itself (``model.frozen_hosts``: MiniMax H3's AdaLN) gives its host instead, which
+    holds them as a wrapper does; preparing it may raise RuntimeError."""
+    host = (getattr(model, "frozen_hosts", None) or {}).get(name)
+    if host is not None:
+        host.prepare()
+        wrappers[name] = host
+        return host
     try:
         module = model.get_submodule(name)
     except AttributeError:

@@ -53,6 +53,7 @@ from .hf_assets import resolve_path
 from .lora import LoRANetwork
 from .media import save_media
 from .memory import decode_bytes
+from .preview_lora import PreviewLoRA
 from .offload import ActivationOffload, make_room, park, park_optimizer, unpark
 from .slider import Slider, slider_loss
 
@@ -106,6 +107,7 @@ class Trainer:
         # what puts it back on the GPU (``offload.unpark``) while it waits in system RAM between samples
         self.preview = None
         self.preview_parked: list = []
+        self.preview_lora: PreviewLoRA | None = None  # the profile's, which samples render with (``make_network``)
         self.ema: EMA | None = None  # the average of the LoRA's weights, with ema_enabled
         for sub in ("samples", "output", "state"):
             os.makedirs(os.path.join(job_dir, sub), exist_ok=True)
@@ -541,13 +543,17 @@ class Trainer:
 
         The VAE is loaded only to decode (or from the start, to encode conditioning images). In low VRAM
         mode the optimizer state waits in system RAM meanwhile, and so do the diffusion model and LoRA while
-        the samples decode, if the GPU hasn't room for the VAE beside them."""
+        the samples decode, if the GPU hasn't room for the VAE beside them.
+
+        ``preview`` samples also render with the profile's preview LoRA (``preview_lora``: MiniMax H3's Turbo), on only
+        while they denoise and at its own steps."""
         d = self.driver
         was_training = model.training
         model.eval()
         network.set_assistants_enabled(False)
         prof = self.job["profile"]
-        steps = d.sample_steps()
+        turbo = self.preview_lora if preview and not self.finetune else None
+        steps = turbo.steps if turbo else d.sample_steps()
         cfg = d.cfg_scale(d.profile_value(prof, "sample_cfg"))
         negative = self.text_emb(self.negative_prompt)
         lats = []
@@ -562,6 +568,8 @@ class Trainer:
             if conditioned:  # conditioning images are VAE-encoded inside the sampler
                 d.load_vae()
             try:
+                if turbo:
+                    turbo.on(renders, net.wrappers, self.device)
                 for sp in specs:
                     net.set_multiplier(sp["lora_scale"])
                     cond = self.text_emb(sp.get("cond_key") or sp["prompt"])
@@ -572,6 +580,8 @@ class Trainer:
                                              sp["seed"], frames=sp.get("frames", 1), images=sp.get("images"),
                                              callback=lambda *_: self.write_status()))
             finally:
+                if turbo:
+                    turbo.off()
                 net.set_multiplier(1.0)
                 network.set_assistants_enabled(True)
                 model.train(was_training)
@@ -848,12 +858,19 @@ class Trainer:
         network.to(self.device, torch.float32)
         what = f"LoKr (factor {network.factor})" if network.kind == "lokr" else "LoRA"
         extra = " (the blocks and the layers outside them)" if s.get("extra_layers") else ""
+        if driver.info.blocks and str(s.get("train_blocks") or "").strip():
+            extra += f" in blocks {s['train_blocks']} of {driver.info.blocks['count']}"
         self.log(f"{what}: {len(network.modules)} layers{extra}, {network.num_parameters() / 1e6:.1f}M trainable params")
+        if s.get("tread") and driver.info.tread:
+            self.log("TREAD: clip steps route half the video tokens past the middle blocks (photos run in full)")
         adapter = (self.job["profile"].get("training_adapter") or "").strip()
         if adapter:
             self.log(f"Attaching training adapter {adapter}")
             n = network.attach_assistant(resolve_path(adapter), self.device)
             self.log(f"  adapter applied to {n} layers")
+        self.preview_lora = PreviewLoRA.from_profile(driver, self.job["profile"], self.log)
+        if self.preview_lora:
+            self.log(f"Samples render with the preview LoRA {self.preview_lora.describe()} (on only while they do)")
         return network
 
     def make_ema(self, network, saved: dict | None) -> EMA | None:

@@ -13,7 +13,7 @@ type Validation = { field: string; level: string; message: string; model?: strin
 // where ComfyUI keeps each kind of file
 const FOLDERS: Record<string, string> = {
   diffusion_model: "models/diffusion_models", text_encoder: "models/text_encoders (or clip)", vae: "models/vae",
-  audio_vae: "models/vae", training_adapter: "models/loras, or a Hugging Face path",
+  audio_vae: "models/vae", training_adapter: "models/loras, or a Hugging Face path", preview_lora: "models/loras",
 };
 
 /** What a family's profile needs, so the right files can be found before browsing. */
