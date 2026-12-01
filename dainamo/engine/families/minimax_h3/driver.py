@@ -109,7 +109,7 @@ class MinimaxH3Driver(FamilyDriver):
                               "guidance-distilled, and a LoRA trained without it wears that away. fl2va: "
                               "ostris/minimax_h3_training_adapter/minimax_h3_training_adapter_v3.safetensors; "
                               "ref2va: ostris/minimax_h3_training_adapter/minimax_h3_ref2va_training_adapter_v2"
-                              ".safetensors (the versions ai-toolkit uses)."),
+                              ".safetensors (the versions ai-toolkit uses), or ref2va's newer v3."),
             ProfileField("sample_steps", "Sample steps", kind="number", default=20,
                          help="The release uses 28. No CFG: the model is guidance-distilled."),
         ],
@@ -211,13 +211,17 @@ class MinimaxH3Driver(FamilyDriver):
                  sha256="7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522"),
         Download("audio_vae", HF_REPO, "vae/minimax_h3_audio_vae_fp32.safetensors", 605_254_808, "fp32", HF_REV,
                  recommended=True, sha256="8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48"),
-        # the versions ai-toolkit trains with (its ref2va v3 is newer, but ai-toolkit stayed on v2)
+        # the versions ai-toolkit trains with are recommended; ref2va's newer v3 is offered too (Fizgig trains with it)
         Download("training_adapter", ADAPTER_REPO, "minimax_h3_training_adapter_v3.safetensors", 310_168_800,
                  "fl2va · v3", ADAPTER_REV, recommended=True, variant="fl2va", folder="loras",
                  sha256="f624cd38b5540d4b1164bbf2d06ac3bb508594dd1a08229981180c45ec8ca3b1"),
         Download("training_adapter", ADAPTER_REPO, "minimax_h3_ref2va_training_adapter_v2.safetensors", 310_168_824,
                  "ref2va · v2", ADAPTER_REV, recommended=True, variant="ref2va", folder="loras",
                  sha256="bf80630863b3b832bed74d016b1a287fab1213181739aed995616592541332cb"),
+        Download("training_adapter", ADAPTER_REPO, "minimax_h3_ref2va_training_adapter_v3.safetensors", 310_168_552,
+                 "ref2va · v3", ADAPTER_REV, variant="ref2va", folder="loras",
+                 sha256="ac9e6994c91e0bb2b84ea6fd5e63c5f9e43b4d1abadc3723bb25f30b87adfb34",
+                 note="Newer than v2, which ai-toolkit still trains with"),
     ]
 
     @classmethod
