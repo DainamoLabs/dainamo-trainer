@@ -53,7 +53,7 @@ from .hf_assets import resolve_path
 from .lora import LoRANetwork
 from .media import save_media
 from .memory import decode_bytes
-from .preview_lora import PreviewLoRA
+from .preview_lora import PreviewLoRA, settings as preview_lora_settings
 from .offload import ActivationOffload, make_room, park, park_optimizer, unpark
 from .slider import Slider, slider_loss
 
@@ -108,6 +108,7 @@ class Trainer:
         self.preview = None
         self.preview_parked: list = []
         self.preview_lora: PreviewLoRA | None = None  # the profile's, which samples render with (``make_network``)
+        self.rendered_with_preview_lora = False  # whether the last render_media had it on
         self.ema: EMA | None = None  # the average of the LoRA's weights, with ema_enabled
         for sub in ("samples", "output", "state"):
             os.makedirs(os.path.join(job_dir, sub), exist_ok=True)
@@ -546,14 +547,14 @@ class Trainer:
         the samples decode, if the GPU hasn't room for the VAE beside them.
 
         ``preview`` samples also render with the profile's preview LoRA (``preview_lora``: MiniMax H3's Turbo), on only
-        while they denoise and at its own steps."""
+        while they denoise and at its own steps; if it can't go on, without it at the profile's steps
+        (``rendered_with_preview_lora`` says which)."""
         d = self.driver
         was_training = model.training
         model.eval()
         network.set_assistants_enabled(False)
         prof = self.job["profile"]
         turbo = self.preview_lora if preview and not self.finetune else None
-        steps = turbo.steps if turbo else d.sample_steps()
         cfg = d.cfg_scale(d.profile_value(prof, "sample_cfg"))
         negative = self.text_emb(self.negative_prompt)
         lats = []
@@ -568,8 +569,10 @@ class Trainer:
             if conditioned:  # conditioning images are VAE-encoded inside the sampler
                 d.load_vae()
             try:
-                if turbo:
-                    turbo.on(renders, net.wrappers, self.device)
+                if turbo and not turbo.on(renders, net.wrappers, self.device):
+                    turbo = None  # (it can't go on: logged once, and the samples render as they would without it)
+                self.rendered_with_preview_lora = turbo is not None
+                steps = turbo.steps if turbo else d.sample_steps()
                 for sp in specs:
                     net.set_multiplier(sp["lora_scale"])
                     cond = self.text_emb(sp.get("cond_key") or sp["prompt"])
@@ -617,6 +620,9 @@ class Trainer:
         for i, (sp, media) in enumerate(zip(specs, self.render_media(model, network, specs, preview=True))):
             saved = self.save_media(media, f"step{step:06d}_{i}")
             entry = {k: v for k, v in sp.items() if k != "cond_key"}
+            if not self.rendered_with_preview_lora and not self.finetune and \
+                    preview_lora_settings(type(self.driver), self.job["profile"]):
+                entry["preview_lora"] = False  # the profile has one, but it couldn't be used (the Sandbox leaves it out)
             if self.likeness:
                 entry.update(self.likeness.score(sp, media, step))
             made.append({"step": step, "index": i, **saved, **entry})

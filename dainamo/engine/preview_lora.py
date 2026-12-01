@@ -34,18 +34,19 @@ def settings(driver_cls, profile: dict) -> tuple[str, float, int] | None:
     return path, strength, steps
 
 
-def _target(model, name: str, wrappers: dict, shape):
-    """The wrapper (or family host) a frozen layer of ``shape`` goes in, or None: no such layer, or one of another
-    size (checked before anything is wrapped)."""
+def _fits(model, name: str, adapter) -> bool:
+    """Whether ``adapter`` goes on ``name``: a Linear of this model (or a family's host for one) of its size."""
     host = (getattr(model, "frozen_hosts", None) or {}).get(name)
     try:
         module = host if host is not None else model.get_submodule(name)
     except AttributeError:
-        return None
-    size = (getattr(module, "out_features", None), getattr(module, "in_features", None))
-    if shape is not None and shape != size:
-        return None
-    return _wrap_existing(model, name, wrappers)
+        return False
+    if host is None and not hasattr(module, "in_features"):
+        return False
+    shape = adapter.shape()
+    if adapter.full is not None and shape is None:  # a change to a tensor that isn't a Linear's weight
+        return False
+    return shape is None or shape == (getattr(module, "out_features", None), getattr(module, "in_features", None))
 
 
 class PreviewLoRA:
@@ -53,6 +54,7 @@ class PreviewLoRA:
         self.path, self.strength, self.steps, self.log = path, float(strength), int(steps), log
         self.layers: dict[int, list] = {}  # id(model) -> [(wrapper, adapter in system RAM)]
         self.active: list = []  # the wrappers it's on in now
+        self.failed: str | None = None  # why it couldn't go on: samples render without it for the rest of the run
 
     @classmethod
     def from_profile(cls, driver, profile: dict, log=print) -> PreviewLoRA | None:
@@ -73,33 +75,46 @@ class PreviewLoRA:
 
     def attach(self, model, wrappers: dict) -> list:
         """Its layers on ``model``: read from the file, at its strength, in system RAM (bf16), each with the wrapper
-        it goes in (``wrappers``: the network's, which a rank-0 wrapper made here joins)."""
-        pairs, skipped, failed = [], 0, None
-        for name, adapter in read_adapter(self.path, model):
-            try:
-                wrapper = _target(model, name, wrappers, adapter.shape())
-            except RuntimeError as e:  # a family host that couldn't get ready
-                wrapper, failed = None, e
-            if wrapper is None or (adapter.full is not None and adapter.full.dim() != 2):
-                skipped += 1
-                continue
-            pairs.append((wrapper, adapter.to("cpu", torch.bfloat16, self.strength)))
-        if not pairs:
-            raise ValueError(f"The preview LoRA {self.path} matches no layers of this model")
-        self.log(f"Preview LoRA {self.describe()}: {len(pairs)} layers"
-                 + (f" ({skipped} of its layers don't fit this model and are left out)" if skipped else ""))
-        if failed is not None:
-            self.log(f"  {failed}")
+        it goes in (``wrappers``: the network's, which a rank-0 wrapper made here joins). All or none: a distilled
+        LoRA like the Turbo with some of its layers left out would render at its few steps without what makes them
+        enough, so every layer is checked (and a family host made ready) before anything is wrapped, and any that
+        can't go on raises (ValueError, or RuntimeError from a host)."""
+        adapters = read_adapter(self.path, model)
+        misfits = [name for name, adapter in adapters if not _fits(model, name, adapter)]
+        if not adapters or len(misfits) == len(adapters):
+            raise ValueError(f"{os.path.basename(self.path)} matches no layers of this model")
+        if misfits:
+            raise ValueError(f"{len(misfits)} of the {len(adapters)} layers of {os.path.basename(self.path)} don't fit "
+                             f"this model (such as {misfits[0]}): it's for another one")
+        hosts = getattr(model, "frozen_hosts", None) or {}
+        for name, _ in adapters:
+            if name in hosts:
+                hosts[name].prepare()  # (a pruned MiniMax H3's full time embedding: may need the internet)
+        pairs = [(_wrap_existing(model, name, wrappers), adapter.to("cpu", torch.bfloat16, self.strength))
+                 for name, adapter in adapters]
+        self.log(f"Preview LoRA {self.describe()}: {len(pairs)} layers")
         self.layers[id(model)] = pairs
         return pairs
 
-    def on(self, model, wrappers: dict, device):
-        """On ``model`` (the one samples render on) until ``off``: its layers copied to ``device``."""
+    def on(self, model, wrappers: dict, device) -> bool:
+        """On ``model`` (the one samples render on) until ``off``: its layers copied to ``device``. False when it
+        can't go on (``failed`` says why, logged once); samples then render without it, at the profile's steps."""
         self.off()
-        pairs = self.layers.get(id(model)) or self.attach(model, wrappers)
+        if self.failed is not None:
+            return False
+        pairs = self.layers.get(id(model))
+        if pairs is None:
+            try:
+                pairs = self.attach(model, wrappers)
+            except Exception as e:  # (ValueError, a host's RuntimeError, a damaged file): it only speeds samples up
+                self.failed = str(e)
+                self.log(f"The preview LoRA can't be used ({e}), so samples render without it, in the profile's "
+                         "steps, for the rest of this run")
+                return False
         for wrapper, adapter in pairs:
             wrapper.previews.append(adapter.to(device, torch.bfloat16))
         self.active = [w for w, _ in pairs]
+        return True
 
     def off(self):
         for wrapper in self.active:

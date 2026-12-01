@@ -70,8 +70,15 @@ first time they're applied to a pruned file (in training samples or the
 Sandbox) Dainamo reads the time embedder of the variant's unpruned file from
 Comfy-Org/MiniMax-H3 (about 63 MB, by range requests, not the 34 GB file),
 works out its output on the pruned file's 1025-step table and keeps that (11 MB)
-in `HF_HOME/dainamo`. Without a network then, training samples render without
-the AdaLN rows and the job's log says so; the Sandbox says what failed.
+in `HF_HOME/dainamo`.
+
+If the Turbo LoRA can't go on whole, training samples render without it, at
+Sample steps, for the rest of that run, and the job's log says why. That covers
+a missing file, a file that's for another model, and no network for that first
+fetch. A Turbo LoRA missing some of its layers would render badly in 6 steps, so
+it's never applied in part. Starting the job again tries once more. A sample
+that rendered without it opens in the Sandbox without it too; the Sandbox
+itself says what failed when it can't apply a LoRA.
 
 [Merge & extract](merge-and-extract.md), the third tab, merges LoRAs and
 extracts them from finetuned models.

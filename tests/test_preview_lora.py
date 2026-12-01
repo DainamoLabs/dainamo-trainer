@@ -383,6 +383,11 @@ def test_a_sample_opens_in_the_sandbox_with_the_turbo_lora_at_its_steps(tmp_path
         assert p["loras"] == [{"path": os.path.join(out, "clip.safetensors"), "strength": 1.0},
                               {"path": turbo, "strength": 0.75}]
         assert any("preview LoRA" in n for n in p["notes"])
+        with open(os.path.join(job_dir(jid), "status.json"), "w") as f:  # a sample the Turbo LoRA couldn't go on in
+            json.dump({"samples": [{"step": 100, "index": 0, "file": "s.mp4", "preview_lora": False, **sample}],
+                       "checkpoints": [{"step": 100, "file": "clip.safetensors", "final": True}]}, f)
+        p = client.get(f"/api/jobs/{jid}/sandbox?step=100&index=0").json()
+        assert p["steps"] == 20 and len(p["loras"]) == 1 and any("rendered without" in n for n in p["notes"])
         cfg["profile"] = {k: v for k, v in data.items() if k != "preview_lora"}
         db.execute("UPDATE jobs SET config=? WHERE id=?", (json.dumps(cfg), jid))
         p = client.get(f"/api/jobs/{jid}/sandbox?step=100&index=0").json()
@@ -390,7 +395,9 @@ def test_a_sample_opens_in_the_sandbox_with_the_turbo_lora_at_its_steps(tmp_path
         db.execute("DELETE FROM jobs WHERE id=?", (jid,))
 
 
-def test_offline_a_pruned_model_previews_without_the_adaln_rows_after_one_try(tmp_path, monkeypatch):
+def test_offline_a_pruned_model_samples_without_the_turbo_lora_rather_than_part_of_it(tmp_path, monkeypatch):
+    """Its AdaLN rows need the full time embedding from Hugging Face: offline, the whole LoRA stays off for the run
+    (tried once), not its other layers alone at its few steps; nothing is wrapped."""
     m = tiny_h3(pruned=True)
     calls = []
 
@@ -413,12 +420,40 @@ def test_offline_a_pruned_model_previews_without_the_adaln_rows_after_one_try(tm
     save_file(sd, path)
     lines = []
     net = LoRANetwork(m, MinimaxH3Driver.lora_targets, 2, 2)
+    wrapped = set(net.wrappers)
     pl = preview_lora.PreviewLoRA(path, 0.75, 6, log=lines.append)
-    pl.on(m, net.wrappers, CPU)
-    held = {n for n, w in net.wrappers.items() if w.previews}
-    assert held and not any("adaln" in n for n in held) and len(calls) == 1
-    assert "left out" in lines[0] and "no network" in lines[1]
-    pl.off()
+    assert pl.on(m, net.wrappers, CPU) is False
+    assert not any(w.previews for w in net.wrappers.values()) and set(net.wrappers) == wrapped
+    assert len(lines) == 1 and "no network" in lines[0] and "without it" in lines[0]
+    assert pl.on(m, net.wrappers, CPU) is False and len(calls) == 1 and len(lines) == 1  # not tried (or said) again
+
+
+def test_a_preview_lora_for_another_model_is_left_off_whole(tmp_path):
+    """Some of its layers another size (or not in the model): none go on, and nothing is wrapped."""
+    m = Blocks()
+    net = LoRANetwork(m, TinyDriver.lora_targets, 2, 2)
+    for keys, why in ((("blocks.0.proj", "elsewhere.proj"), "1 of the 2 layers"), (("nowhere",), "matches no layers")):
+        path = turbo_file(tmp_path / "other.safetensors", keys)
+        lines = []
+        pl = preview_lora.PreviewLoRA(path, 1.0, 6, log=lines.append)
+        assert pl.on(m, net.wrappers, CPU) is False and why in pl.failed
+        assert not any(w.previews for w in net.wrappers.values()) and not isinstance(m.head, LoRALinear)
+    sd = {"blocks.0.proj.lora_A.weight": torch.randn(2, 8), "blocks.0.proj.lora_B.weight": torch.randn(8, 2),
+          "blocks.1.proj.lora_A.weight": torch.randn(2, 5), "blocks.1.proj.lora_B.weight": torch.randn(8, 2)}
+    save_file(sd, str(tmp_path / "narrow.safetensors"))  # (a layer of another width)
+    pl = preview_lora.PreviewLoRA(str(tmp_path / "narrow.safetensors"), 1.0, 6, log=lambda *_: None)
+    assert pl.on(m, net.wrappers, CPU) is False and "1 of the 2 layers" in pl.failed and "blocks.1.proj" in pl.failed
+
+
+def test_samples_render_at_the_profiles_steps_when_the_preview_lora_cant_go_on(tmp_path):
+    path = turbo_file(tmp_path / "turbo.safetensors", ("blocks.0.proj", "elsewhere"))
+    t, model, network, seen = trainer(tmp_path, {"preview_lora": path, "sample_steps": 12})
+    with torch.no_grad():
+        plain = model(torch.ones(1, 8))
+        t.render_media(model, network, [SPEC], preview=True)
+        t.render_media(model, network, [SPEC], preview=True)
+    assert [x["steps"] for x in seen] == [12, 12] and torch.equal(seen[-1]["out"], plain)
+    assert t.rendered_with_preview_lora is False
 
 
 def test_a_missing_preview_lora_leaves_samples_as_they_were(tmp_path):

@@ -857,7 +857,10 @@ def sample_in_sandbox(jid: str, step: int, index: int):
     d = F(snapshot, torch.device("cpu"))
     steps = d.sample_steps()
     turbo = None if full else preview_lora.settings(F, snapshot)  # the samples rendered with it, at its steps
-    if turbo:
+    if turbo and sample.get("preview_lora") is False:
+        notes.append(f"This sample rendered without the preview LoRA {os.path.basename(turbo[0])} (it couldn't be used "
+                     "in training), so this renders without it too, in the profile's steps.")
+    elif turbo:
         path = os.path.expanduser(turbo[0])
         if os.path.isfile(path):
             loras.append({"path": path, "strength": turbo[1]})
