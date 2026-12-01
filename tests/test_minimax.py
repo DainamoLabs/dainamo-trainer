@@ -387,9 +387,9 @@ def test_the_training_adapter_is_checked_against_the_variant(tmp_path):
     # each variant downloads its own adapter; an H3 LoRA isn't taken for one by its keys
     adapters = {d.variant: d.name for d in MinimaxH3Driver.downloads if d.field == "training_adapter" and d.recommended}
     assert adapters == {"fl2va": "minimax_h3_training_adapter_v3.safetensors",
-                        "ref2va": "minimax_h3_ref2va_training_adapter_v2.safetensors"}
+                        "ref2va": "minimax_h3_ref2va_training_adapter_v3.safetensors"}
     assert [d.name for d in MinimaxH3Driver.downloads if d.field == "training_adapter" and d.variant == "ref2va"
                                                     and not d.recommended] == \
-        ["minimax_h3_ref2va_training_adapter_v3.safetensors"]
+        ["minimax_h3_ref2va_training_adapter_v2.safetensors"]
     for F in (MinimaxH3Driver, MinimaxH3ImageDriver):
         assert "training_adapter" not in F.signature_keys
