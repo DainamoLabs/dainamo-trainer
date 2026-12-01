@@ -86,14 +86,23 @@ of these settings, it has EMA weights and the noise range.
 
 ### Clean-end share
 
-**Clean-end share** (MOSS-Image, on its pretraining schedule) is the percent of
-steps drawn at noise below 0.5, where faces and fine detail are learned. The
-schedule's own puts about 11% there and the rest on layout and composition; a
-share moves the curve's centre to give that many, keeping its shape, so the
-steps still cover every noise level. 0 keeps the schedule's own. A likeness
-LoRA may learn faster at 30–40%; a style may not need it. The log says where
-the curve moved to. The noise range then narrows the curve as it does any
-other.
+**Clean-end share** (MOSS-Image on its pretraining schedule, and MiniMax H3
+Image) is the percent of steps drawn at noise below 0.5, where faces and fine
+detail are learned. 0 keeps the model's own share, which New job shows below
+the box; a style may not need more. The log says what the share did.
+
+- **MOSS-Image**: its schedule puts about 11% there and the rest on layout
+  and composition. A share moves the curve's centre to give that many,
+  keeping its shape, so the steps still cover every noise level. A likeness
+  LoRA may learn faster at 30–40%. The noise range then narrows the curve as
+  it does any other.
+- **MiniMax H3 Image**: each step trains one of the model's 6 noise levels,
+  and only the last (0.232) is below 0.5, so its own share is 1 in 6 (about
+  17%). A share puts that many steps on the last level and spreads the rest
+  evenly over the other five. Fizgig's runs on photos of a person found the
+  face came earlier and clearer with more steps there: its "Likeness
+  optimization" ends at 75%. With a noise range that leaves the last level
+  out, or keeps only it, there's nothing to share.
 
 ### Layers outside the blocks
 

@@ -111,7 +111,7 @@ const INFO = {
   maskWeight: "How much the loss counts where a mask is black. 0 ignores those parts entirely; a little (0.1) keeps the LoRA from drifting there.",
   ema: "Saves, samples and evaluations use an average of recent weights, which is steadier than any single step; training itself carries on from the live weights.",
   emaDecay: "How slowly the average follows training: 0.99 averages about the last 100 steps, 0.999 about the last 1000. Higher is smoother but lags further behind.",
-  cleanShare: "The share of training steps on nearly clean images (noise below 0.5), where faces and fine detail are learned. The model's own schedule puts about 11% there and the rest on layout and composition; a likeness LoRA may learn faster at 30–40%. 0 keeps the model's own.",
+  cleanShare: "The share of training steps on nearly clean images (noise below 0.5), where faces and fine detail are learned; the rest go to layout and composition. 0 keeps the model's own share (shown below the box). A likeness LoRA may learn faster with more: 30–40% on MOSS-Image, 50–75% on MiniMax H3 Image. A style may not need it.",
   noiseRange: "The noise levels training steps are drawn from: 0 is the clean image, 1 is pure noise. Narrowing it focuses training: e.g. 0.3 to 1 for composition and style, 0 to 0.5 for detail.",
   lossWeighting: "How much each step's loss counts by its noise level. Min-SNR caps how much low-noise steps count, and counts the noisiest ones little too; the cosine map is SD3's weighting, a gentler lean toward the middle levels. None counts every step the same.",
   minSnrGamma: "Min-SNR's cap: lower counts the low-noise steps less. 5 is the usual value.",
@@ -368,7 +368,9 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
       const d = family.training_defaults;
       // the strength sweep brackets the strength the model's LoRAs are used at
       const sweep = [0.6, 0.8, 1, 1.2].map((x) => +(x * (family.lora_strength || 1)).toFixed(2)).join(", ");
-      setS((x) => ({ ...x, offload: 0, sweep_strengths: sweep, ...d,
+      // the recipe settings a family's defaults may set start as New job's, so one model's don't carry to another's
+      setS((x) => ({ ...x, offload: 0, sweep_strengths: sweep, ema_enabled: BASE_SETTINGS.ema_enabled,
+        ema_decay: BASE_SETTINGS.ema_decay, clean_share: BASE_SETTINGS.clean_share, ...d,
         ...(!modes.includes(String(d.timestep_sampling ?? x.timestep_sampling)) ? { timestep_sampling: modes[0] } : {}),
         ...(x.network_type === "lokr" && d.learning_rate != null ? { learning_rate: Number(d.learning_rate) * LOKR_LR_SCALE } : {}),
         ...(x.finetune_enabled && family.finetune ? family.finetune : {}) }));
@@ -1034,7 +1036,7 @@ export default function CreateJob({ families, edit }: { families: Family[]; edit
                 <Sel label="Timestep sampling" info={INFO.timesteps} v={s.timestep_sampling} on={set("timestep_sampling")} opts={family?.timestep_modes || [["shift", "Resolution shift"]]} />
                 {family?.clean_share_modes?.includes(s.timestep_sampling) && (
                   <Num label="Clean-end share (%)" info={INFO.cleanShare} v={s.clean_share} on={set("clean_share")} step={1} min={0} max={99}
-                    help={Number(s.clean_share) ? undefined : "0: the schedule's own, about 11%."} />
+                    help={Number(s.clean_share) ? undefined : `0: the model's own, about ${family.clean_share_own?.[s.timestep_sampling] ?? 11}%.`} />
                 )}
                 {!finetune && <>
                   <Num label="LoRA dropout" info={INFO.dropout} v={s.dropout} on={set("dropout")} step={0.01} min={0} max={0.9} />

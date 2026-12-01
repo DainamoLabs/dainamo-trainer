@@ -44,6 +44,7 @@ from ..fsutil import replace
 from . import cache
 from . import dataset as ds
 from . import evaluation
+from . import int8_attention
 from . import refmod
 from . import similarity
 from .ema import EMA
@@ -566,9 +567,10 @@ class Trainer:
                     cond = self.text_emb(sp.get("cond_key") or sp["prompt"])
                     # each step rewrites the status file (at most once a second): a job asked to stop while it
                     # renders shows the queue it's still working, so isn't killed before it saves
-                    lats.append(d.sample(renders, cond, negative, sp["width"], sp["height"], steps, cfg,
-                                         sp["seed"], frames=sp.get("frames", 1), images=sp.get("images"),
-                                         callback=lambda *_: self.write_status()))
+                    with int8_attention.rendering():
+                        lats.append(d.sample(renders, cond, negative, sp["width"], sp["height"], steps, cfg,
+                                             sp["seed"], frames=sp.get("frames", 1), images=sp.get("images"),
+                                             callback=lambda *_: self.write_status()))
             finally:
                 net.set_multiplier(1.0)
                 network.set_assistants_enabled(True)

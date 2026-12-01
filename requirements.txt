@@ -11,6 +11,7 @@ bitsandbytes>=0.48
 prodigyopt
 huggingface_hub
 spandrel==0.4.2  # pixel upscalers (the ESRGAN family), from ComfyUI's upscale_models folder
+comfy-kitchen==0.2.42  # INT8 attention for samples of checkpoints that ask for it (MiniMax H3 Image); optional
 hf_xet
 fastapi>=0.115
 uvicorn[standard]>=0.30

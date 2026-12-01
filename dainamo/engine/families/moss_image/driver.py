@@ -146,6 +146,7 @@ class MossImageDriver(FamilyDriver):
             ("uniform", "Uniform"),
         ],
         clean_share_modes=["pretrain"],
+        clean_share_own={"pretrain": round(clean_share() * 100, 1)},
         extra_layers={
             "label": "Also train the text projection and modulation",
             "help": "Trains the layers outside the 42 blocks too: the text projection that "

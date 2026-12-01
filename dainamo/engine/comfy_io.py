@@ -46,7 +46,8 @@ NVFP4_BLOCK = 16
 # E2M1 code -> value; bit 3 is the sign
 E2M1_VALUES = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0)
 LEGACY_MARKERS = ("scaled_fp8",)  # root-level marker tensor in older fp8_scaled files
-# per-layer ComfyUI runtime hints (e.g. {"attention": "comfy_kitchen_int8"}); not weights
+# per-layer ComfyUI runtime hints (e.g. {"attention": "comfy_kitchen_int8"}); not weights: ``load_state_dict`` reads
+# them into ``LoadedWeights.hints``
 METADATA_SUFFIXES = (".comfy_attention.config",)
 
 
@@ -128,6 +129,9 @@ class LoadedWeights:
     tensors: dict[str, torch.Tensor]
     quant: dict[str, QuantLayer] = field(default_factory=dict)  # keyed by layer prefix
     metadata: dict[str, str] = field(default_factory=dict)
+    # the per-layer runtime hints (``METADATA_SUFFIXES``), keyed by layer prefix, e.g.
+    # {"blocks.0.attn": {"attention": "comfy_kitchen_int8"}}
+    hints: dict[str, dict] = field(default_factory=dict)
 
 
 INDEX_NAME = "model.safetensors.index.json"
@@ -223,6 +227,22 @@ def _parse_quant_blob(blob: torch.Tensor) -> dict:
     return json.loads(bytes(blob.to(torch.uint8).tolist()).decode("utf-8"))
 
 
+def _parse_hint(blob: torch.Tensor) -> dict:
+    """A runtime hint's JSON, a dict or a list of dicts (ComfyUI writes ``[{"attention": ...}]``), as one dict; {} for
+    anything else."""
+    try:
+        conf = _parse_quant_blob(blob)
+    except (ValueError, UnicodeDecodeError):
+        return {}
+    if isinstance(conf, dict):
+        return conf
+    out = {}
+    for part in conf if isinstance(conf, list) else ():
+        if isinstance(part, dict):
+            out.update(part)
+    return out
+
+
 def load_state_dict(path: str, strip_prefix: str | None = None, skip_prefixes: tuple[str, ...] = (),
                     include: tuple[str, ...] | None = None, only_prefixed: bool = False,
                     device: torch.device | str = "cpu", cast_to=None) -> LoadedWeights:
@@ -236,7 +256,8 @@ def load_state_dict(path: str, strip_prefix: str | None = None, skip_prefixes: t
     ``device`` is where tensors are read to (reading straight to the GPU avoids
     holding the whole model in system RAM). ``cast_to(name)`` gives the dtype that fp32/fp16 weights
     are cast to as they're read (biases are left alone), so a full-precision file never sits on the
-    device at its stored size.
+    device at its stored size. Per-layer runtime hints (``METADATA_SUFFIXES``) aren't tensors of the result:
+    they're parsed into ``hints``.
     """
     if isinstance(device, torch.device):
         device = f"cuda:{device.index if device.index is not None else torch.cuda.current_device()}" \
@@ -244,6 +265,7 @@ def load_state_dict(path: str, strip_prefix: str | None = None, skip_prefixes: t
     tensors: dict[str, torch.Tensor] = {}
     sidecars: dict[str, torch.Tensor] = {}
     metadata: dict[str, str] = {}
+    hints: dict[str, dict] = {}
     for shard in shard_files(path):
         with safe_open(shard, "pt", device=device) as f:
             metadata.update(_merged_metadata(metadata, dict(f.metadata() or {})))
@@ -257,7 +279,11 @@ def load_state_dict(path: str, strip_prefix: str | None = None, skip_prefixes: t
                     continue
                 if include is not None and not name.startswith(include):
                     continue
-                if name in LEGACY_MARKERS or name.endswith(METADATA_SUFFIXES):
+                if name in LEGACY_MARKERS:
+                    continue
+                if name.endswith(METADATA_SUFFIXES):
+                    suffix = next(s for s in METADATA_SUFFIXES if name.endswith(s))
+                    hints[name[: -len(suffix)]] = _parse_hint(f.get_tensor(key).cpu())
                     continue
                 if name.endswith(SIDECAR_SUFFIXES):
                     sidecars[name] = f.get_tensor(key)
@@ -309,7 +335,7 @@ def load_state_dict(path: str, strip_prefix: str | None = None, skip_prefixes: t
             input_scale=sidecars.get(f"{prefix}.input_scale", sidecars.get(f"{prefix}.scale_input")),
             rot_size=int(conf.get("convrot_groupsize", 256)) if conf.get("convrot") else 1,
         )
-    return LoadedWeights(tensors=tensors, quant=quant, metadata=metadata)
+    return LoadedWeights(tensors=tensors, quant=quant, metadata=metadata, hints=hints)
 
 
 def dequantize(weight: torch.Tensor, q: QuantLayer | None, dtype: torch.dtype,

@@ -160,6 +160,40 @@ def test_the_noise_range_picks_which_heads_train():
         d.timesteps(4, None, {"timestep_min": 0.1, "timestep_max": 0.2})
 
 
+def test_the_clean_end_share_puts_that_many_steps_on_the_last_level():
+    said = []
+    d = driver()
+    d.log = said.append
+    torch.manual_seed(0)
+    n = 20_000
+    t = d.timesteps(n, None, {"clean_share": 75})
+    last = (t == D.TRAIN_SIGMAS[-1]).float().mean().item()
+    assert abs(last - 0.75) < 0.015 and sigmas_of(t) == set(range(6))
+    # the rest evenly over the five above
+    for s in D.TRAIN_SIGMAS[:-1]:
+        assert abs((t == s).float().mean().item() - 0.05) < 0.01
+    assert len(said) == 1 and "75%" in said[0]
+    d.timesteps(64, None, {"clean_share": 75})
+    assert len(said) == 1  # said once
+    # 0: the model's own, 1 in 6
+    t = d.timesteps(n, None, {"clean_share": 0})
+    assert abs((t == D.TRAIN_SIGMAS[-1]).float().mean().item() - 1 / 6) < 0.015
+    # a noise range without the last level, or with only it, leaves nothing to share
+    assert sigmas_of(d.timesteps(256, None, {"clean_share": 75, "timestep_min": 0.5})) == {0, 1, 2, 3, 4}
+    assert sigmas_of(d.timesteps(64, None, {"clean_share": 75, "timestep_max": 0.3})) == {5}
+
+
+def test_the_clean_end_share_and_the_recipe_defaults_pass_the_server():
+    from dainamo.server.routes.jobs import checked_settings
+    F = get_family("minimax_h3_image")
+    assert F.info.clean_share_modes == ["pdd"] and F.info.clean_share_own == {"pdd": 16.7}
+    s = checked_settings(F, {"clean_share": 60})
+    assert (s["clean_share"], s["timestep_sampling"], s["optimizer"], s["learning_rate"], s["ema_enabled"],
+            s["ema_decay"]) == (60.0, "pdd", "automagic3", 2.8e-4, True, 0.98)
+    with pytest.raises(Exception, match="1 to 99"):
+        checked_settings(F, {"clean_share": 100})
+
+
 def test_edits_pack_their_references_ahead_of_the_target_at_their_own_size():
     d = driver()
     m = Recorder()

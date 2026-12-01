@@ -18,6 +18,8 @@ reference block in the packed sequence and a picture in the Qwen3-VL prompt, kep
 Sampling runs the checkpoint's 6-sigma grid (another step count reads the grid at evenly spaced points, as ComfyUI
 does) with no CFG. The model works at about 4 to 20 megapixels, so a smaller sample is generated on a canvas of at
 least 2048 x 2048 of its aspect and resized back, as the release's ``min_generation_area`` does.
+The int8 convrot file asks each block's attention to render with comfy-kitchen's INT8 attention, as ComfyUI does:
+samples use it when comfy-kitchen is installed (``engine.int8_attention``); training never does.
 """
 
 from __future__ import annotations
@@ -40,6 +42,11 @@ from ..minimax_h3.vae import (
 
 # where the model manager downloads the files from, at the commits they were checked against
 HF_REPO, HF_REV = "Comfy-Org/MiniMax-H3-Image", "892de7cb61df49753bf15145a711154803a355cb"
+
+# Fizgig's training adapter for MiniMax H3 Image, offered beside Ostris's: kohya-style keys, rank 16 on the 50 blocks'
+# attention and MLP, alpha 16; under the MiniMax-H3-Image Community License, as a Model Derivative
+FIZGIG_ADAPTER_REPO = "ShootTheSound/Fizgig-MiniMax-H3-Image-Training-Adapter"
+FIZGIG_ADAPTER_REV = "f1a4547596faeb98bae568dd28da296c49fbe0a1"
 
 # the sigma grid the six PDD heads were distilled on, which is also the sampling grid (the checkpoint's
 # ``pdd_sigmas``: a symmetric step spacing run through flow shift 3)
@@ -92,9 +99,11 @@ class MinimaxH3ImageDriver(MinimaxH3Driver):
                               "different."),
             ProfileField("training_adapter", "Training adapter", required=False, default="",
                          hint="MiniMax H3 Image training adapter",
-                         help="Ostris's de-distill LoRA, applied only while training: the model is distilled to 6 "
-                              "steps, and a LoRA trained without it breaks them. "
-                              "ostris/minimax_h3_training_adapter/minimax_h3_image_training_adapter_v1.safetensors."),
+                         help="A de-distill LoRA, applied only while training: the model is distilled to 6 "
+                              "steps, and a LoRA trained without it breaks them. Ostris's "
+                              "(ostris/minimax_h3_training_adapter/minimax_h3_image_training_adapter_v1.safetensors) "
+                              "or Fizgig's (ShootTheSound/Fizgig-MiniMax-H3-Image-Training-Adapter), trained on "
+                              "7.6k photos and 1k of the model's own renders."),
             ProfileField("sample_steps", "Sample steps", kind="number", default=6,
                          help="The model's own 6 (one PDD head each). Another count reads its sigma grid at evenly "
                               "spaced points, as ComfyUI does. No CFG: it's guidance-distilled."),
@@ -104,13 +113,19 @@ class MinimaxH3ImageDriver(MinimaxH3Driver):
                               "its shape with at least that many, then resized down, since the model works at about "
                               "4 to 20 MP. Off: generated at the size asked, which below 4 MP shows artifacts."),
         ],
+        # Automagic v3 at 2.8e-4 with EMA 0.98: Fizgig's recipe for this model (its Style, Edit and Slider presets;
+        # the same ai-toolkit optimizer and the same EMA ramp as Dainamo's)
         training_defaults={
-            "resolution": 1024, "rank": 16, "alpha": 16, "learning_rate": 1e-4, "steps": 2000, "batch_size": 1,
-            "offload": 40, "optimizer": "adamw8bit", "timestep_sampling": "pdd",
+            "resolution": 1024, "rank": 16, "alpha": 16, "learning_rate": 2.8e-4, "steps": 2000, "batch_size": 1,
+            "offload": 40, "optimizer": "automagic3", "ema_enabled": True, "ema_decay": 0.98,
+            "timestep_sampling": "pdd",
             "sample_width": 2048, "sample_height": 2048, "bleed_width": 1024, "bleed_height": 1024,
         },
-        # each step trains one of the six sampling sigmas through its own head: there's nothing to choose
+        # each step trains one of the six sampling sigmas through its own head: there's nothing to choose but how
+        # many steps go to the last, the only one below 0.5 (``timesteps``)
         timestep_modes=[("pdd", "The model's 6 sampling steps")],
+        clean_share_modes=["pdd"],
+        clean_share_own={"pdd": round(100 / PDD_STEPS, 1)},
         workflows=[
             Workflow("t2i"),
             Workflow("edit", images={"label": "Reference images", "min": 1, "max": MAX_REFERENCES,
@@ -170,6 +185,11 @@ class MinimaxH3ImageDriver(MinimaxH3Driver):
         Download("training_adapter", ADAPTER_REPO, "minimax_h3_image_training_adapter_v1.safetensors", 155_110_072,
                  "v1", ADAPTER_REV, recommended=True, folder="loras",
                  sha256="45a5d60d7dfb008461d9546a6849d8d41bd00fe45849bf2d525a9db5ed68bb60"),
+        Download("training_adapter", FIZGIG_ADAPTER_REPO, "fizgig_minimax_h3_image_training_adapter.safetensors",
+                 149_161_248, "Fizgig's", FIZGIG_ADAPTER_REV, folder="loras",
+                 sha256="e5a83b7a257b37023b134e930ed584ecb63c3bfbeeb41af1b9c0325ae3aab359",
+                 note="Trained on 7.6k photos and 1k of the model's renders; Fizgig found people kept their "
+                      "likeness with it instead of turning into caricatures"),
     ]
 
     def __init__(self, profile: dict, device: torch.device, log=print):
@@ -270,7 +290,10 @@ class MinimaxH3ImageDriver(MinimaxH3Driver):
 
     def timesteps(self, batch: int, latent_hw, settings: dict) -> torch.Tensor:
         """One of the six sampling sigmas per item, at random: those in the job's noise range, if it's narrowed (the
-        range picks which heads train rather than rescaling the draws)."""
+        range picks which heads train rather than rescaling the draws). Each is as likely as the others, unless the
+        job's clean-end share (``clean_share``, percent) puts that share of the draws below 0.5, on the last level
+        (0.232, where skin, eyes and fine detail are made), and spreads the rest evenly over those above, as
+        Fizgig's "Likeness optimization" does (Apache-2.0; its runs ended at 75%)."""
         lo, hi = settings.get("timestep_min"), settings.get("timestep_max")
         lo = 0.0 if lo in (None, "") else float(lo)
         hi = 1.0 if hi in (None, "") else float(hi)
@@ -279,6 +302,16 @@ class MinimaxH3ImageDriver(MinimaxH3Driver):
             raise ValueError(f"MiniMax H3 Image trains at its 6 sampling noise levels "
                              f"({', '.join(f'{s:.3f}' for s in TRAIN_SIGMAS)}), and none is in the noise range "
                              f"{lo:g}..{hi:g}: widen it")
+        share = float(settings.get("clean_share") or 0) / 100
+        low = [s < 0.5 for s in allowed]
+        if share and any(low) and not all(low):
+            n_low = sum(low)
+            w = torch.tensor([share / n_low if lo_ else (1 - share) / (len(allowed) - n_low) for lo_ in low])
+            if getattr(self, "_share_said", None) != share:
+                self._share_said = share
+                self.log(f"Clean-end share: {share:.0%} of steps at noise {min(allowed):.3f} "
+                         f"(the model's own is 1 in {len(allowed)}, {1 / len(allowed):.0%})")
+            return torch.tensor(allowed)[torch.multinomial(w, batch, replacement=True)]
         return torch.tensor(allowed)[torch.randint(0, len(allowed), (batch,))]
 
     @staticmethod

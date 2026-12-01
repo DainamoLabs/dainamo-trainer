@@ -104,3 +104,60 @@ def test_a_file_without_this_networks_layers_or_with_part_of_one_raises(tmp_path
     del sd["diffusion_model.blocks.1.lora_B.weight"]
     with pytest.raises(KeyError):
         net.load_state_dict(sd)
+
+
+def test_a_kohya_named_training_adapter_applies_as_its_peft_named_twin(tmp_path):
+    """Fizgig's MiniMax H3 Image adapter names its layers lora_unet_blocks_0_attn_qkv_proj: a LoRA job and a finetune
+    load it as the same file with PEFT names."""
+    from safetensors.torch import save_file
+
+    from dainamo.engine.finetune import TrainingAdapter
+    from dainamo.engine.lora import LoRANetwork
+
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.attn = torch.nn.Module()
+            self.attn.qkv_proj = torch.nn.Linear(8, 8)
+            self.mlp = torch.nn.Module()
+            self.mlp.fc1 = torch.nn.Linear(8, 8)
+
+        def forward(self, x):
+            return self.mlp.fc1(self.attn.qkv_proj(x))
+
+    class Net(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.blocks = torch.nn.ModuleList([Block(), Block()])
+
+        def forward(self, x):
+            return self.blocks[1](self.blocks[0](x))
+
+    g = torch.Generator().manual_seed(0)
+    peft, kohya = {}, {}
+    for name in ("blocks.0.attn.qkv_proj", "blocks.1.mlp.fc1"):
+        a, b = torch.randn(2, 8, generator=g), torch.randn(8, 2, generator=g)
+        peft |= {f"diffusion_model.{name}.lora_A.weight": a, f"diffusion_model.{name}.lora_B.weight": b,
+                 f"diffusion_model.{name}.alpha": torch.tensor(2.0)}
+        stem = "lora_unet_" + name.replace(".", "_")
+        kohya |= {f"{stem}.lora_down.weight": a, f"{stem}.lora_up.weight": b, f"{stem}.alpha": torch.tensor(2.0)}
+    save_file(peft, str(tmp_path / "peft.safetensors"))
+    save_file(kohya, str(tmp_path / "kohya.safetensors"))
+    x = torch.randn(3, 8)
+
+    outs = {}
+    for kind in ("peft", "kohya"):
+        torch.manual_seed(1)
+        model = Net()
+        net = LoRANetwork(model, ["blocks.*.attn.qkv_proj"], rank=2, alpha=2)
+        assert net.attach_assistant(str(tmp_path / f"{kind}.safetensors"), "cpu", torch.float32) == 2
+        outs[kind] = model(x)
+        torch.manual_seed(1)
+        plain = Net()
+        TrainingAdapter(plain, str(tmp_path / f"{kind}.safetensors"), "cpu", torch.float32)
+        outs[kind + " finetune"] = plain(x)
+    torch.manual_seed(1)
+    bare = Net()(x)
+    assert torch.allclose(outs["peft"], outs["kohya"]) and not torch.allclose(outs["peft"], bare)
+    assert torch.allclose(outs["peft finetune"], outs["kohya finetune"])
+    assert torch.allclose(outs["peft"], outs["peft finetune"], atol=1e-5)

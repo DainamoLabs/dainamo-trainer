@@ -38,6 +38,7 @@ from PIL import Image, ImageOps
 
 from ... import comfy_io
 from ... import dataset as ds
+from ... import int8_attention
 from ... import refmod
 from ...fp8_linear import assert_materialized, materialize
 from ...hf_assets import minimax_assets
@@ -45,7 +46,7 @@ from ..base import Download, FamilyDriver, FamilyInfo, MemoryProfile, ProfileFie
 from . import packing as P
 from .audio_vae import MiniMaxH3AudioVAE
 from .text_encoder import TEXT_ENCODER_LAYER, AudioRef, encode_minimax_h3_prompt, trim_caption_tokens
-from .transformer import MiniMaxH3Transformer
+from .transformer import MiniMaxH3Attention, MiniMaxH3Transformer
 from .vae import MiniMaxH3VideoVAE, RotaryEmbedding3d, IMAGENET_MEAN, IMAGENET_STD, LATENTS_MEAN, LATENTS_STD
 
 # where the model manager downloads the files from, at the commit they were checked against
@@ -430,6 +431,17 @@ class MinimaxH3Driver(FamilyDriver):
 
     def transformer_dtype_for(self, key):
         return dit_dtype_for(key)
+
+    def apply_runtime_hints(self, model, hints):
+        """The ComfyUI MiniMax H3 Image file asks for comfy-kitchen's INT8 attention on each block's attention
+        (``blocks.N.attn``); those layers use it for samples (``int8_attention``)."""
+        modules = dict(model.named_modules())
+        layers = [modules.get(p) for p, h in hints.items() if h.get("attention") == int8_attention.HINT]
+        layers = [m for m in layers if isinstance(m, MiniMaxH3Attention)]
+        for m in layers:
+            m.int8_attention = True
+        if layers:
+            self.log(int8_attention.notice(len(layers), self.device))
 
     @classmethod
     def sequence_tokens(cls, width, height, frames=1):

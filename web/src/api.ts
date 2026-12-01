@@ -30,6 +30,8 @@ export type Family = {
   caption_format: string;
   // the timestep modes a job's clean-end share (settings.clean_share) reshapes; []: it doesn't take one
   clean_share_modes: string[];
+  // the percent of steps each of those modes puts below noise 0.5 by itself
+  clean_share_own?: Record<string, number>;
   // an adapter can also train the layers outside the repeated blocks (settings.extra_layers): New job's switch; null:
   // it can't
   extra_layers: { label: string; help: string } | null;

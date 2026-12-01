@@ -169,6 +169,8 @@ class FamilyInfo:
     # the timestep modes whose distribution a job's "clean-end share" reshapes (``settings.clean_share``: the percent
     # of steps drawn below noise 0.5, the curve's width kept); []: the family doesn't take one
     clean_share_modes: list[str] = field(default_factory=list)
+    # the percent of steps each of those modes puts below noise 0.5 by itself (a share of 0), for New job to say
+    clean_share_own: dict[str, float] = field(default_factory=dict)
     # an adapter can also train the layers outside the repeated blocks (``FamilyDriver.extra_lora_targets``), which a
     # job turns on with ``settings.extra_layers``: {"label", "help"} for New job's switch; None: it can't
     extra_layers: dict[str, str] | None = None
@@ -191,6 +193,7 @@ class FamilyInfo:
             "sources": self.sources,
             "caption_format": self.caption_format,
             "clean_share_modes": self.clean_share_modes,
+            "clean_share_own": self.clean_share_own,
             "extra_layers": self.extra_layers,
         }
 
@@ -335,6 +338,10 @@ class FamilyDriver:
     def check_transformer_state(self, path: str, loaded) -> None:
         """Adjust or reject the loaded diffusion-model tensors before they're assigned."""
 
+    def apply_runtime_hints(self, model: nn.Module, hints: dict[str, dict]) -> None:
+        """Act on the diffusion model file's per-layer runtime hints (``comfy_io.LoadedWeights.hints``, by layer
+        prefix), once its weights are in. Most families have none to act on."""
+
     @classmethod
     def adapter_targets(cls, settings: dict) -> list[str]:
         """The layers a job's adapter trains: ``lora_targets``, and ``extra_lora_targets`` with ``extra_layers`` on."""
@@ -416,10 +423,12 @@ class FamilyDriver:
             rest = comfy_io.load_state_dict(path, include=streamed, device="cpu", **opts)
             loaded.tensors.update(rest.tensors)
             loaded.quant.update(rest.quant)
+            loaded.hints.update(rest.hints)
             del rest
         self.check_transformer_state(path, loaded)
         kinds = sorted({q.label for q in loaded.quant.values()})
         n_quant = len(loaded.quant)
+        hints = loaded.hints
         materialize(model, loaded, self.dtype, keep_fp8=not trainable, device=None, dtype_for=self.transformer_dtype_for)
         del loaded
         gc.collect()
@@ -432,6 +441,7 @@ class FamilyDriver:
         else:
             self.log(f"  {n} blocks; " + (f"{n_quant} layers kept quantized ({', '.join(kinds)})" if n_quant
                                           else "bf16 weights"))
+        self.apply_runtime_hints(model, hints)
         return model, BlockSwapper(blocks, k, self.device, self.log, trainable=trainable) if k else None
 
     def sample_timesteps(self, batch: int, latent_hw: tuple[int, int], settings: dict) -> torch.Tensor: ...

@@ -217,13 +217,11 @@ class TrainingAdapter:
     it's on. Hooks leave the model's layers, and so the names its save copies, as they are."""
 
     def __init__(self, model: nn.Module, path: str, device, dtype=torch.bfloat16):
-        from safetensors.torch import load_file
-
-        from .lora import adapter_layers
+        from .lora import read_adapter
 
         self.enabled = True
         self.handles = []
-        for name, adapter in adapter_layers(load_file(path)):
+        for name, adapter in read_adapter(path, model):
             try:
                 module = model.get_submodule(name)
             except AttributeError:

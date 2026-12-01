@@ -365,7 +365,7 @@ class LoRANetwork:
         so the adapter still applies there.
         """
         matched = 0
-        for name, adapter in adapter_layers(load_file(path)):
+        for name, adapter in read_adapter(path, self.model):
             wrapper = self.wrappers.get(name) or _wrap_existing(self.model, name, self.wrappers)
             if wrapper is None or (adapter.full is not None and adapter.full.dim() != 2):
                 continue  # not a Linear's (a norm's scale): training adapters apply only to Linears
@@ -439,6 +439,15 @@ def from_kohya(sd: dict, names: dict[str, str]) -> dict:
         rest = {"lora_down.weight": "lora_A.weight", "lora_up.weight": "lora_B.weight"}.get(rest, rest)
         out[f"{name}.{rest}"] = v
     return out
+
+
+def read_adapter(path: str, model: nn.Module) -> list[tuple[str, Frozen]]:
+    """``adapter_layers`` of a training adapter's file, kohya-style keys (``lora_unet_...``, as Fizgig's MiniMax H3
+    Image adapter has) resolved against ``model``'s Linears first."""
+    sd = load_file(path)
+    if any(k.startswith(KOHYA_PREFIXES) for k in sd):
+        sd = from_kohya(sd, linear_names(model))
+    return adapter_layers(sd)
 
 
 def _wrap_existing(model: nn.Module, name: str, wrappers: dict) -> LoRALinear | None:

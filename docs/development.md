@@ -5,7 +5,8 @@
 ```
 dainamo/
   engine/                 training engine (runs as a subprocess per job)
-    comfy_io.py           safetensors reader for ComfyUI formats (fp8_scaled, comfy_quant)
+    comfy_io.py           safetensors reader for ComfyUI formats (fp8_scaled, comfy_quant) and their per-layer runtime hints
+    int8_attention.py     comfy-kitchen's INT8 attention, for samples of checkpoints whose hints ask for it
     fp8_linear.py         frozen fp8 Linear, dequantized on the fly
     offload.py            layer offloading, Low VRAM streaming, parking models and optimizer state in RAM
     memory.py             VRAM and system RAM projection from file headers
@@ -106,6 +107,8 @@ register it in `families/__init__.py`. A driver declares:
 - for Low VRAM, a text encoder loaded to `text_encoder_device` and passed
   through `stream_text_encoder` (drop the loaded state dict first, or its
   tensors stay in RAM beside the pinned copies);
+- what to do with a ComfyUI file's per-layer runtime hints (`apply_runtime_hints`;
+  MiniMax H3 turns on INT8 attention for samples where they ask for it);
 - its `MemoryProfile`, measured with `scripts/measure_memory.py`;
 - the timestep sampling, the forward pass and sampling.
 
@@ -141,7 +144,8 @@ only the header matters.
 | `test_flux3_klein.py` | the FLUX 3 Image Klein DiT against the reference on a small config (CFG packs, mixed reference layouts, fused qkv), its text encoding, ids and schedule, flow-map files refused, the download list |
 | `test_ideogram4.py` | the Ideogram 4 DiT against a small copy of Ideogram's reference (padded prompts, the unconditional pass, timestep rounding), the text encoding against a tiny Qwen3-VL (chat template, layer taps, projection), the presets' schedules and guidance against the reference loop, latent packing and statistics, JSON captions (the verifier's rules, tidying, Auto-Caption's x-first boxes, the trigger), the unconditional model's loading and projection, the download list. With the real files, their keys |
 | `test_minimax.py` | MiniMax H3's packed sequences: per-row timesteps, first-frame and reference rows, audio and no audio, that the sampler lands on the clean latent given the true velocity, and the training adapter checked against the variant (and H3 Image's) by its metadata |
-| `test_minimax_h3_image.py` | MiniMax H3 Image: the PDD heads' weights on its sigma grid (training and sampling), the final layer's blend and no audio stream, the 6 training sigmas and the noise range, edits' reference rows at their own size, masks, the 4 MP canvas and the resize back, that the sampler lands on the clean latent given the true velocity, file signatures against MiniMax H3's, the download list |
+| `test_int8_attention.py` | comfy-kitchen's INT8 attention against PyTorch's at thousands of tokens (needs the kernel), used only inside a render, never under grad or with a mask that drops tokens, a failing kernel falling back once; `comfy_attention.config` hints read by the loader and kept out of the weights; MiniMax H3's block attention switched on by them, a small DiT's render staying close |
+| `test_minimax_h3_image.py` | MiniMax H3 Image: the PDD heads' weights on its sigma grid (training and sampling), the final layer's blend and no audio stream, the 6 training sigmas, the noise range and the clean-end share, the recipe's defaults passing the server, edits' reference rows at their own size, masks, the 4 MP canvas and the resize back, that the sampler lands on the clean latent given the true velocity, file signatures against MiniMax H3's, the download list |
 | `test_yue2.py` | music: lyrics split from captions, songs cut into clips, music job settings and sample cards, padded composer conditions, a training step reaching the LoRA and its ComfyUI names, the midpoint solver, saved songs and the audio health check. With the real checkpoint, the prompt format, the VRAM projection and the VAE's loudness envelope |
 | `test_refmod.py` | RefMod files against the pack's format (standalone, older, audio and bundle files), grid refinement, the token cap and strength, making them from images, clips and sound, sheets and the plan of what's made, the Sandbox's worker making one, reference audio in the prompt, generating with them, RefMod jobs end to end |
 | `test_offload.py` | block swapping gives exactly the same outputs and LoRA gradients as a model held on the GPU, and a finetune's streamed blocks the same weights; streamed text encoders (Low VRAM); shared pinned slabs; parking models and optimizer state mid-training; saved activations in RAM giving the same loss and gradients |
@@ -150,7 +154,7 @@ only the header matters.
 | `test_extract.py` | extracted factors are the best approximation of their rank, a tiny int8 finetune extracted exactly, the Sandbox applying it as the finetune, extract jobs finding their checkpoint, the server's rules |
 | `test_merge.py` | an exact merge is the stacked LoRAs, a cut one the best approximation of their sum, kohya files, LoKrs only at a rank, whole changes added up, layers another model has left out, the Sandbox applying a merge as its LoRAs, merge jobs, the Merge & extract routes |
 | `test_lokr.py` | LoKr factor splits, a LoKr layer against the full Kronecker product, `lokr_w1`/`lokr_w2` keys saved and loaded, the Sandbox applying LoKr files and explaining the ones it can't, a tiny LoKr job |
-| `test_lora_save.py` | saved LoRAs leave out layers whose adapter is zero yet change the model exactly as the whole file does, in Dainamo and in the Sandbox's loader; the resume state keeps every layer; a LoRA with no changes at all is saved whole |
+| `test_lora_save.py` | saved LoRAs leave out layers whose adapter is zero yet change the model exactly as the whole file does, in Dainamo and in the Sandbox's loader; the resume state keeps every layer; a LoRA with no changes at all is saved whole, a kohya-named training adapter (Fizgig's) applying as its PEFT-named twin |
 | `test_slider.py` | the slider step (base predictions with the LoRA off, the guided target, the strength during backward) and a tiny slider job without a dataset |
 | `test_sampling.py` | image-to-image schedules (cut to the strength, the noised start, a tiny family keeping or ignoring its input), samplers on Gaussian data with a known solution (Heun and DPM++ 2M converge at second order), DPM++ 2M against k-diffusion, the beta schedule |
 | `test_sandbox.py` | Sandbox requests per family and workflow (image-to-image and the hi-res fix among them: pass 1 and final outputs, the second pass's start), GPU rules shared with the queue, the LoRA stack, parking models in RAM, Low VRAM's VAE, checkpoint grids, the step counter, making RefMods (checks, the clip VRAM warning, sheets, listing), the worker's upscale and dataset upscale commands (a long clip in pieces that crossfade, written as it's made, nothing left when it fails) |

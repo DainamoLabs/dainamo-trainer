@@ -47,6 +47,8 @@ import torch.nn.functional as F
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 
+from ... import int8_attention
+
 MODALITY_NUM = 3  # 0 = video, 1 = text, 2 = audio; -1 marks padding rows
 
 
@@ -163,7 +165,8 @@ class MiniMaxH3TimeEmbedder(nn.Module):
 
 
 class MiniMaxH3Attention(nn.Module):
-    """Fused-QKV self-attention with per-head RMSNorm on q/k and partial RoPE."""
+    """Fused-QKV self-attention with per-head RMSNorm on q/k and partial RoPE. ``int8_attention`` (set by the loader
+    when the checkpoint asks for it): samples use comfy-kitchen's INT8 attention (``engine.int8_attention``)."""
 
     def __init__(
         self,
@@ -184,6 +187,7 @@ class MiniMaxH3Attention(nn.Module):
         self.to_gate_compress = (
             nn.Linear(hidden, inner, bias=False) if gate_compress else None
         )
+        self.int8_attention = False
 
     def forward(
         self,
@@ -206,7 +210,9 @@ class MiniMaxH3Attention(nn.Module):
         q = q.transpose(1, 2)
         k = k.transpose(1, 2)
         v = v.transpose(1, 2)
-        out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+        out = int8_attention.attend(q, k, v, attn_mask) if self.int8_attention else None
+        if out is None:
+            out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
         out = out.transpose(1, 2).reshape(b, s, -1)
         return self.out_proj(out)
 

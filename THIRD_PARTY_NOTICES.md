@@ -422,6 +422,9 @@ SOFTWARE.
   single-image architectures it supports; its core package carries only permissively licensed architectures).
   The upscaler weights themselves have their own licenses: Real-ESRGAN's are BSD-3-Clause (Xintao Wang and
   contributors); check a file's source before sharing its outputs commercially.
+- `comfy-kitchen` (Apache-2.0, Comfy Org; its INT8 attention kernel by NVIDIA) — the INT8 attention that
+  samples use where a checkpoint's `comfy_attention.config` hints ask for it (`dainamo/engine/int8_attention.py`).
+  Optional: without it those samples use PyTorch's attention.
 - `bitsandbytes` (MIT), `prodigyopt` (MIT), FastAPI (MIT), React (MIT), Vite (MIT).
 
 No ComfyUI code is included. ComfyUI-format model files are read using the

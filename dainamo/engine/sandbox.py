@@ -322,6 +322,7 @@ class Session:
         hi-res fix (``params.hires``) makes each render bigger after it's decoded (``_hires_upscale``) and renders it
         again from there at the bigger size; each first pass is an output too (variant "pass1", ``of`` the variant
         it's the first pass of), and the second pass is the render's own output."""
+        from . import int8_attention
         from .media import save_media
         from .sampling import Cancelled, img2img_sigmas, model_calls
         from .trainer import cond_key
@@ -495,9 +496,10 @@ class Session:
             progress(at["base"], f"{label} · seed {seed}")
             clock["last"] = time.time()
             extra = {"init": init_, "strength": strength_} if init_ is not None else {}
-            lat = d.sample(self.model, self.texts[keys[k]], self.texts.get(negative) if use_cfg else None,
-                           rw, rh, steps_, cfg, seed, frames=frames, images=images or None, sampler=sampler,
-                           scheduler=scheduler, shift=shift, callback=callback, **refs, **extra)
+            with int8_attention.rendering():
+                lat = d.sample(self.model, self.texts[keys[k]], self.texts.get(negative) if use_cfg else None,
+                               rw, rh, steps_, cfg, seed, frames=frames, images=images or None, sampler=sampler,
+                               scheduler=scheduler, shift=shift, callback=callback, **refs, **extra)
             progress(at["base"] + ps["calls"], "Decoding")
             if is_cancelled():
                 raise Cancelled()
