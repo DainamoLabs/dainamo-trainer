@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, byFamily, type Family, type ModelsOverview, type Profile, type ProfileField } from "../api";
 import { go } from "../App";
 import { IconCopy, IconDownload, IconEdit, IconLayers, IconPlus, IconSearch, IconTrash } from "../components/icons";
-import { DownloadDialog } from "../components/ModelDownload";
-import { ConfirmDialog, Empty, LoadError, Menu, Modal, PathInput, familyBadge, usePoll, useToast } from "../components/ui";
+import { DownloadDialog, fileLabel } from "../components/ModelDownload";
+import { ConfirmDialog, Empty, LoadError, Menu, Modal, PathInput, familyBadge, fmtSize, usePoll, useToast } from "../components/ui";
 import MergeExtract from "./MergeExtract";
 import ModelFiles from "./ModelFiles";
 
@@ -51,9 +51,16 @@ function ProfileEditor(props: { families: Family[]; initial: Partial<Profile> | 
   // the files on this machine and the ones to download, for each path field (a server older than this page has none)
   const [models, reloadModels] = usePoll<ModelsOverview>("/api/models", 0);
   const [download, setDownload] = useState<string | null>(null); // the field whose Download dialog is open
+  const [pick, setPick] = useState<string | undefined>(); // the file it opens on (a maker's chip), else the recommended
   const fileFields = models?.families.find((f) => f.id === family)?.fields || [];
   // a file being downloaded is checked again every few seconds, to show how far it's got
   const downloading = checks.some((c) => c.level === "warning" && /^(Downloading|Waiting)/.test(c.message));
+  // and once it's done, the files on this machine again: a maker's chip shows it's there
+  const wasDownloading = useRef(false);
+  useEffect(() => {
+    if (wasDownloading.current && !downloading) reloadModels();
+    wasDownloading.current = downloading;
+  }, [downloading]);
 
   useEffect(() => {
     const check = () => api.post<Validation[]>("/api/profiles/validate", { name, family, data }).then(setChecks, () => {});
@@ -128,8 +135,16 @@ function ProfileEditor(props: { families: Family[]; initial: Partial<Profile> | 
           const v = checks.find((c) => c.field === f.key);
           const mf = fileFields.find((x) => x.key === f.key);
           const value = String(data[f.key] ?? "");
-          // files on this machine it could be, offered while the field is empty or its file is wrong
+          // the field's files from different makers (training adapters: Ostris's, Fizgig's), each a chip: on this
+          // machine it fills the field, else it opens the download on that file
+          const variant = data.variant ? String(data.variant) : "";
+          const makers = f.kind === "path" ? (mf?.downloads || []).filter((o) => o.by
+            && (!variant || !o.variant || o.variant === variant) && (!model || !o.model || o.model === model)) : [];
+          const fileName = value.trim().split(/[\\/]/).pop();
+          // files on this machine it could be, offered while the field is empty or its file is wrong (the makers'
+          // chips offer theirs, and leave out another variant's: ref2va's adapter isn't fl2va's)
           const found = (mf?.found || []).filter((x) => !x.unsupported.length && x.path !== value
+            && !(mf?.downloads || []).some((o) => o.by && o.id === x.download)
             && (f.key === "diffusion_model" || !model || !x.model || x.model === model)).slice(0, 4);
           return (
             <label className="field" key={f.key} onClick={(e) => f.kind === "path" && e.preventDefault()}>
@@ -138,7 +153,7 @@ function ProfileEditor(props: { families: Family[]; initial: Partial<Profile> | 
                 <PathInput value={value} onChange={(x) => set(f.key, x)} exts=".safetensors,.sft,.gguf" validation={v} title={`Choose the ${f.label.toLowerCase()}`}
                   placeholder={f.hint ? `${f.hint} (.safetensors)` : undefined}
                   extra={mf && mf.downloads.length > 0 && (
-                    <button type="button" className="btn" title="Download it from Hugging Face" onClick={() => setDownload(f.key)}><IconDownload /> Download</button>
+                    <button type="button" className="btn" title="Download it from Hugging Face" onClick={() => { setPick(undefined); setDownload(f.key); }}><IconDownload /> Download</button>
                   )} />
               ) : f.kind === "select" ? (
                 <select value={String(data[f.key] ?? f.default ?? "")} onChange={(e) => set(f.key, e.target.value)}>
@@ -148,6 +163,27 @@ function ProfileEditor(props: { families: Family[]; initial: Partial<Profile> | 
                 <input type="number" value={String(data[f.key] ?? "")} onChange={(e) => set(f.key, e.target.value === "" ? "" : Number(e.target.value))} />
               ) : (
                 <input value={String(data[f.key] ?? "")} onChange={(e) => set(f.key, e.target.value)} />
+              )}
+              {makers.length > 0 && (
+                <div className="row wrap" style={{ gap: 6 }} role="group" aria-label={f.label}>
+                  {makers.map((o) => {
+                    const on = fileName === o.name;
+                    return (
+                      <button key={o.id} type="button" className={"chip" + (on ? " on" : "")} aria-pressed={on}
+                        title={`${o.repo}/${o.path}\n${o.have ? `On this machine: ${o.have}` : o.task ? "Downloading" : `Not on this machine: opens its download (${fmtSize(o.size)})`}${o.note ? `\n${o.note}` : ""}`}
+                        onClick={() => {
+                          if (o.have) set(f.key, o.have);
+                          else { setPick(o.id); setDownload(f.key); }
+                        }}>
+                        {fileLabel(o)}
+                        {o.recommended && <span className="pill accent chip-tag">Recommended</span>}
+                        {!o.have && (o.task
+                          ? <span className="pill queued chip-tag">Downloading</span>
+                          : <span className="chip-icon" aria-label="not downloaded"><IconDownload /></span>)}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
               {f.kind === "path" && found.length > 0 && (!value.trim() || v?.level === "error") && (
                 <div className="row wrap" style={{ gap: 6 }}>
@@ -168,7 +204,7 @@ function ProfileEditor(props: { families: Family[]; initial: Partial<Profile> | 
         })}
       </div>
       {download && (
-        <DownloadDialog family={family} field={download} variant={data.variant ? String(data.variant) : undefined}
+        <DownloadDialog family={family} field={download} pick={pick} variant={data.variant ? String(data.variant) : undefined}
           model={download === "diffusion_model" ? undefined : model}
           onClose={() => setDownload(null)}
           onUse={(path) => set(download, path)}

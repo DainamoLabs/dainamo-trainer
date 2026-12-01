@@ -95,6 +95,17 @@ def test_every_catalog_file_fits_its_family():
             assert len(picks) == 1, (F.info.id, field, v, m)
         required = {f.key for f in F.info.profile_fields if f.kind == "path" and f.required}
         assert required <= {d.field for d in F.downloads}, f"{F.info.id}: nothing to download for a required file"
+        # a training adapter says who made it: the profile form offers each as a chip by its maker
+        for d in F.downloads:
+            assert bool(d.by) == (d.field == "training_adapter"), d.id
+            assert d.to_json()["by"] == d.by
+
+
+def test_h3_image_offers_ostris_and_fizgig_adapters_by_name():
+    from dainamo.engine.families import get_family
+
+    picks = {d.by: d for d in get_family("minimax_h3_image").downloads if d.field == "training_adapter"}
+    assert set(picks) == {"Ostris", "Fizgig"} and picks["Ostris"].recommended and not picks["Fizgig"].recommended
 
 
 def test_models_folder_setting(client, tmp_path):

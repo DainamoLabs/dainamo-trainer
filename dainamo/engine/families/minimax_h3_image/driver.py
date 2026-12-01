@@ -184,10 +184,10 @@ class MinimaxH3ImageDriver(MinimaxH3Driver):
         Download("vae", HF_REPO, "vae/minimax_h3_image_vae_fp16.safetensors", 1_168_505_312, "fp16", HF_REV,
                  recommended=True, sha256="d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af"),
         Download("training_adapter", ADAPTER_REPO, "minimax_h3_image_training_adapter_v1.safetensors", 155_110_072,
-                 "v1", ADAPTER_REV, recommended=True, folder="loras",
+                 "v1", ADAPTER_REV, recommended=True, folder="loras", by="Ostris",
                  sha256="45a5d60d7dfb008461d9546a6849d8d41bd00fe45849bf2d525a9db5ed68bb60"),
         Download("training_adapter", FIZGIG_ADAPTER_REPO, "fizgig_minimax_h3_image_training_adapter.safetensors",
-                 149_161_248, "Fizgig's", FIZGIG_ADAPTER_REV, folder="loras",
+                 149_161_248, "Fizgig", FIZGIG_ADAPTER_REV, folder="loras", by="Fizgig",
                  sha256="e5a83b7a257b37023b134e930ed584ecb63c3bfbeeb41af1b9c0325ae3aab359",
                  note="Trained on 7.6k photos and 1k of the model's renders; Fizgig found people kept their "
                       "likeness with it instead of turning into caricatures"),

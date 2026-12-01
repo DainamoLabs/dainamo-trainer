@@ -131,7 +131,7 @@ class Krea2Driver(FamilyDriver):
         Download("vae", HF_REPO, "vae/qwen_image_vae.safetensors", 253_806_246, "bf16", HF_REV, recommended=True,
                  sha256="a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f"),
         Download("training_adapter", ADAPTER_REPO, "krea2_turbo_training_adapter_v1.safetensors", 228_587_504,
-                 "v1, for Turbo", ADAPTER_REV, recommended=True, folder="loras",
+                 "v1, for Turbo", ADAPTER_REV, recommended=True, folder="loras", by="Ostris",
                  sha256="d6898b9a4c741c0cc513a7ec89f03e7cc81f10ad0376bda8ef417819723af6e9"),
     ]
 

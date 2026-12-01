@@ -27,6 +27,12 @@ Each file field has a **Download** button, and lists matching files on this
 machine when it's empty or the file is wrong; one from the Hugging Face cache is
 tagged **HF cache**. You can save the profile while its download runs.
 
+**Training adapter** also shows a chip for each adapter made for the model (and
+its variant), named by who made it: MiniMax H3 Image's **Ostris · v1** and
+**Fizgig**, for example. A chip for a file on this machine puts it in the field;
+one with a download icon isn't here yet, and opens its download. The adapter in
+use is highlighted, and **Recommended** marks Dainamo's pick.
+
 **Turbo models** (Krea 2 Turbo, Qwen-Image 2.1 Turbo) need Ostris's training
 adapter: training one without it breaks its few-step sampling. A profile whose
 diffusion model's file name contains "turbo" and has no adapter gets a warning.

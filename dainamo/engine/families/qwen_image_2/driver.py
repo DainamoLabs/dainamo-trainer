@@ -216,7 +216,7 @@ class QwenImage2Driver(FamilyDriver):
         Download("vae", HF_REPO, "vae/qwen_image_2.1_vae_bf16.safetensors", 675_509_688, "bf16", HF_REV,
                  recommended=True, sha256="bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9"),
         Download("training_adapter", ADAPTER_REPO, "qwen_image_2_turbo_training_adapter_v1.safetensors", 159_436_160,
-                 "v1, for Turbo", ADAPTER_REV, recommended=True, folder="loras",
+                 "v1, for Turbo", ADAPTER_REV, recommended=True, folder="loras", by="Ostris",
                  sha256="007b44e1d949963bb1471b6d0099daea24738242eccf74661f581f5bf94ff049"),
     ]
 

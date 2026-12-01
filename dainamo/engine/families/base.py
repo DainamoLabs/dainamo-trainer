@@ -48,6 +48,7 @@ class Download:
     variant: str = ""  # the profile variant it's for ("": any)
     model: str = ""  # which of the family's models it's for, where they take different files (``model_of``; "": any)
     note: str = ""
+    by: str = ""  # who made it, where the field's files come from different makers (training adapters: "Ostris")
 
     @property
     def id(self) -> str:
@@ -65,7 +66,7 @@ class Download:
         return {"id": self.id, "field": self.field, "repo": self.repo, "path": self.path, "name": self.name,
                 "size": self.size, "label": self.label, "folder": self.kind_folder, "gated": self.gated,
                 "recommended": self.recommended, "variant": self.variant, "model": self.model, "note": self.note,
-                "url": f"https://huggingface.co/{self.repo}"}
+                "by": self.by, "url": f"https://huggingface.co/{self.repo}"}
 
 
 @dataclass

@@ -3,6 +3,11 @@ import { api, fmtLeft, q, type ModelDownloadOption, type ModelsOverview, type Mo
 import { IconDownload } from "./icons";
 import { ConfirmDialog, fmtSize, Modal, PathInput, TaskProgress, usePoll, useToast } from "./ui";
 
+/** A file as a list names it: by its maker too where the field's files come from several (Ostris's "v1"). */
+export function fileLabel(o: ModelDownloadOption) {
+  return !o.by || o.label.includes(o.by) ? o.label : `${o.by} · ${o.label}`;
+}
+
 export const ACTIVE: ModelTask["state"][] = ["queued", "checking", "downloading", "verifying"];
 const SPARE = 2 * 1024 ** 3; // what the server leaves free on a disk
 
@@ -10,9 +15,10 @@ type Space = { free: number | null; exists: boolean; in_models: boolean };
 
 /** Pick one of the files a family's field can use and download it from Hugging Face, into the models folder's
  *  subfolder for its kind (set in Model files) or a folder chosen here. ``onUse`` offers the copy already on this machine.
- *  ``variant`` and ``model`` (the profile's, e.g. FLUX.2 Klein's "9B") leave out the files for others. */
+ *  ``variant`` and ``model`` (the profile's, e.g. FLUX.2 Klein's "9B") leave out the files for others; ``pick`` (a
+ *  download's id) is the one chosen to start with, else the recommended one. */
 export function DownloadDialog(props: {
-  family: string; field: string; variant?: string; model?: string; onClose: () => void;
+  family: string; field: string; variant?: string; model?: string; pick?: string; onClose: () => void;
   onStarted?: (t: ModelTask) => void; onUse?: (path: string) => void;
 }) {
   const toast = useToast();
@@ -21,7 +27,7 @@ export function DownloadDialog(props: {
   const fld = fam?.fields.find((f) => f.key === props.field);
   const opts = (fld?.downloads || []).filter((o) => (!props.variant || !o.variant || o.variant === props.variant)
     && (!props.model || !o.model || o.model === props.model));
-  const [sel, setSel] = useState("");
+  const [sel, setSel] = useState(props.pick || "");
   const cur: ModelDownloadOption | undefined = opts.find((o) => o.id === sel) || opts.find((o) => o.recommended) || opts[0];
   const [dest, setDest] = useState<string | null>(null); // null: the chosen file's folder in the models folder
   const folder = dest ?? (cur && ov ? ov.folders[cur.folder] || "" : "");
@@ -74,7 +80,7 @@ export function DownloadDialog(props: {
               <label key={o.id} className={"ds-pick mf-opt" + (o.id === cur?.id ? " on" : "")}>
                 <input type="radio" name="model-file" checked={o.id === cur?.id} onChange={() => setSel(o.id)} style={{ accentColor: "var(--accent)" }} />
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 600 }}>{o.label}</div>
+                  <div style={{ fontWeight: 600 }}>{fileLabel(o)}</div>
                   <div className="faint small mono ellipsis" title={o.name}>{o.name}</div>
                 </div>
                 <div className="mf-opt-side">

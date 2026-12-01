@@ -413,6 +413,7 @@ export type ModelDownloadOption = {
   model: string; // which of the family's models it's for (FLUX.2 Klein's "4B" or "9B"; "": any)
   have: string | null; // where it is on this machine (the file of that name and size)
   task: string | null; // its unfinished download
+  by: string; // who made it, where a field's files come from different makers (training adapters: "Ostris", "Fizgig")
 };
 /** A file on this machine that a profile field can use. */
 export type FoundModel = {
